@@ -17,7 +17,7 @@ use wxdragon::id::ID_EXIT;
 use wxdragon::menus::menu::MenuBuilder;
 use wxdragon::prelude::*;
 
-use super::player::{Note, Player};
+use super::player::{Note, Player, Repeat};
 use super::rows::{self, Row};
 use super::{Core, Original, Settings, wake};
 use crate::audio::AudioEvent;
@@ -163,13 +163,15 @@ enum Cmd {
     NowPlaying,
     LikePlaying,
     ToggleAnnounce,
+    Shuffle,
+    Repeat,
 }
 
 const FIRST_ID: Id = ID_HIGHEST + 100;
 const FIRST_TAB_ID: Id = FIRST_ID + 100;
 
 /// The commands with a menu item, whose place here is their id's.
-const MENU: [Cmd; 21] = [
+const MENU: [Cmd; 23] = [
     Cmd::SignIn,
     Cmd::Refresh,
     Cmd::PlayPause,
@@ -191,6 +193,8 @@ const MENU: [Cmd; 21] = [
     Cmd::GoAlbum,
     Cmd::Back,
     Cmd::Find,
+    Cmd::Shuffle,
+    Cmd::Repeat,
 ];
 
 fn id_of(cmd: Cmd) -> Id {
@@ -321,13 +325,14 @@ pub fn open(core: Core, original: &Original, settings: Settings) {
     sizer.add(&announcer, 0, SizerFlag::Expand | SizerFlag::All, 4);
     panel.set_sizer(sizer, true);
     frame.create_status_bar(1, 0, ID_ANY as Id, "status");
-    frame.set_menu_bar(menu_bar(settings.announce));
+    frame.set_menu_bar(menu_bar(&settings));
     let Some(field) = field else { return };
 
     let (media_tx, media) = crossbeam_channel::unbounded();
     let mut controls = crate::media::Media::new(Some(frame.get_handle()), media_tx, crate::media::Direct::new(audio.clone()), wake);
     controls.set_enabled(true);
-    let player = Player::new(backend.clone(), audio.clone(), Some(controls), original.on("autoplay", true), original.on("play_songs", true));
+    let mut player = Player::new(backend.clone(), audio.clone(), Some(controls), original.on("autoplay", true), original.on("play_songs", true));
+    (player.shuffle, player.repeat) = (settings.shuffle, settings.repeat);
 
     let logged_in = backend.is_logged_in();
     log::info!("signed in: {logged_in}");
@@ -457,7 +462,17 @@ fn row_commands(row: &Row, queue: bool) -> Vec<(Cmd, &'static str)> {
     out
 }
 
-fn menu_bar(announce: bool) -> MenuBar {
+/// Says what repeats now; the command goes to the next.
+fn repeat_label(repeat: Repeat) -> String {
+    let label = match repeat {
+        Repeat::Off => crate::tr!("wx-repeat-off"),
+        Repeat::All => crate::tr!("wx-repeat-all"),
+        Repeat::One => crate::tr!("wx-repeat-one"),
+    };
+    format!("{label}\tCtrl+T")
+}
+
+fn menu_bar(settings: &Settings) -> MenuBar {
     let item = |menu: MenuBuilder, cmd: Cmd, label: &str, keys: &str| {
         let label = if keys.is_empty() { label.to_owned() } else { format!("{label}\t{keys}") };
         menu.append_item(id_of(cmd), &label, "")
@@ -479,8 +494,15 @@ fn menu_bar(announce: bool) -> MenuBar {
     ] {
         playback = item(playback, cmd, label, keys);
     }
-    let playback = playback.append_separator().append_check_item(id_of(Cmd::ToggleAnnounce), crate::tr!("wx-announce"), "").build();
-    playback.check_item(id_of(Cmd::ToggleAnnounce), announce);
+    let playback = playback
+        .append_separator()
+        .append_check_item(id_of(Cmd::Shuffle), &format!("{}\tCtrl+S", crate::tr!("wx-shuffle")), "")
+        .append_item(id_of(Cmd::Repeat), &repeat_label(settings.repeat), "")
+        .append_separator()
+        .append_check_item(id_of(Cmd::ToggleAnnounce), crate::tr!("wx-announce"), "")
+        .build();
+    playback.check_item(id_of(Cmd::Shuffle), settings.shuffle);
+    playback.check_item(id_of(Cmd::ToggleAnnounce), settings.announce);
 
     let mut row = Menu::builder();
     for (cmd, label, keys) in [
@@ -606,6 +628,30 @@ impl App {
             Cmd::NowPlaying => {
                 let text = self.playing_text().unwrap_or_else(|| crate::tr!("wx-nothing-playing").to_owned());
                 self.say(&text);
+            }
+            Cmd::Shuffle => {
+                self.player.toggle_shuffle();
+                let on = self.player.shuffle;
+                self.settings.shuffle = on;
+                self.settings.save(self.backend.data_dir());
+                if let Some(bar) = self.frame.get_menu_bar() {
+                    bar.check_item(id_of(Cmd::Shuffle), on);
+                }
+                self.say(if on { crate::tr!("wx-shuffle-on") } else { crate::tr!("wx-shuffle-off") });
+            }
+            Cmd::Repeat => {
+                self.player.next_repeat();
+                let repeat = self.player.repeat;
+                self.settings.repeat = repeat;
+                self.settings.save(self.backend.data_dir());
+                if let Some(item) = self.frame.get_menu_bar().and_then(|bar| bar.find_item(id_of(Cmd::Repeat))) {
+                    item.set_label(&repeat_label(repeat));
+                }
+                self.say(match repeat {
+                    Repeat::Off => crate::tr!("wx-repeats-off"),
+                    Repeat::All => crate::tr!("wx-repeats-all"),
+                    Repeat::One => crate::tr!("wx-repeats-one"),
+                });
             }
             Cmd::ToggleAnnounce => {
                 self.settings.announce = !self.settings.announce;
@@ -879,7 +925,7 @@ impl App {
             _ => {
                 let run = self.selected_index().and_then(|at| rows::run_from(&self.view().rows, at));
                 if let Some((tracks, _)) = run {
-                    self.player.play(tracks, 0);
+                    self.player.play_all(tracks);
                 }
             }
         }
@@ -1047,7 +1093,7 @@ impl App {
                     self.push(tab, m.title, rows::shelves(&m.shelves), 0, None);
                 }
             }
-            Resp::PlayQueue { tracks, .. } => self.player.play(tracks, 0),
+            Resp::PlayQueue { tracks, .. } => self.player.play_all(tracks),
             Resp::Liked { like: true, .. } => self.say(crate::tr!("wx-liked")),
             Resp::LoggedIn(on) => self.on_logged_in(on),
             Resp::LoadFailed { load, failed } => {

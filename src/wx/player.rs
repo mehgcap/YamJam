@@ -25,9 +25,10 @@ pub enum Note {
 }
 
 /// How a song came to be in the queue.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 enum Origin {
     /// With the list it was played from.
+    #[default]
     List,
     /// The listener queued it.
     Added,
@@ -35,8 +36,31 @@ enum Origin {
     Radio,
 }
 
+/// What plays again.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Repeat {
+    #[default]
+    Off,
+    /// The queue, without the radio's songs.
+    All,
+    One,
+}
+
+impl Repeat {
+    fn next(self) -> Self {
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct Entry {
-    /// Its own, as a song can be queued twice.
+    /// Its own, as a song can be queued twice. Later in its list is higher, which is the
+    /// order to go back to from shuffle.
     pub uid: u64,
     pub track: Track,
     origin: Origin,
@@ -62,6 +86,73 @@ fn replaced(queue: Vec<Entry>, index: Option<usize>, mut list: Vec<Entry>, at: u
     list
 }
 
+/// A list about to play, from the song at `at` or from any, and where that song is now.
+/// Shuffled, that one goes first and all the others come after it.
+fn arranged(mut list: Vec<Entry>, at: Option<usize>, shuffle: bool) -> (Vec<Entry>, usize) {
+    if !shuffle {
+        return (list, at.unwrap_or(0));
+    }
+    if let Some(at) = at {
+        list[..=at].rotate_right(1);
+    }
+    let (first, rest) = list.split_at_mut(usize::from(at.is_some()));
+    crate::ui::shuffle(rest, first, |e| &e.track);
+    (list, 0)
+}
+
+/// Shuffles the list's songs after the one at `index`. Those the listener added, and the
+/// radio's, keep their places.
+fn shuffle_rest(queue: &mut [Entry], index: usize) {
+    let (done, rest) = queue.split_at_mut(index + 1);
+    let mut list: Vec<Entry> = rest.iter_mut().filter(|e| e.origin == Origin::List).map(std::mem::take).collect();
+    crate::ui::shuffle(&mut list, &done[index..], |e| &e.track);
+    let mut list = list.into_iter();
+    // The ones taken out are blank, so they're the list's still.
+    for slot in rest.iter_mut().filter(|e| e.origin == Origin::List) {
+        if let Some(e) = list.next() {
+            *slot = e;
+        }
+    }
+}
+
+/// `queue` with its list in order again, and where the song at `index` is now: the list goes
+/// on from that song's place in it. Songs added to play next still do.
+fn unshuffled(queue: Vec<Entry>, index: usize) -> (Vec<Entry>, usize) {
+    let place = queue[..=index].iter().rev().find(|e| e.origin == Origin::List).map_or(0, |e| e.uid);
+    let current = queue[index].uid;
+    let mut rest = queue.into_iter();
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    let mut file = |e: Entry| if e.uid < place { before.push(e) } else { after.push(e) };
+    let mut out = Vec::new();
+    let mut playing = None;
+    for e in rest.by_ref().take(index + 1) {
+        match e.origin {
+            _ if e.uid == current => playing = Some(e),
+            Origin::List if e.uid != place => file(e),
+            _ => out.push(e),
+        }
+    }
+    let (mut next, mut last) = (Vec::new(), Vec::new());
+    let mut leading = true;
+    for e in rest {
+        leading &= e.origin == Origin::Added;
+        match e.origin {
+            Origin::List => file(e),
+            _ if leading => next.push(e),
+            _ => last.push(e),
+        }
+    }
+    before.sort_by_key(|e| e.uid);
+    after.sort_by_key(|e| e.uid);
+    before.append(&mut out);
+    let at = before.len();
+    before.extend(playing);
+    for mut part in [next, after, last] {
+        before.append(&mut part);
+    }
+    (before, at)
+}
+
 pub struct Player {
     backend: Backend,
     audio: AudioHandle,
@@ -82,6 +173,12 @@ pub struct Player {
     radio_pending: Option<u64>,
     autoplay: bool,
     play_songs: bool,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    /// The radio's songs are what was asked for, so repeating keeps them.
+    station: bool,
+    /// The song starting is the one that just ended, which needs no telling.
+    again: bool,
     pub notes: Vec<Note>,
 }
 
@@ -91,6 +188,7 @@ impl Player {
             backend, audio, media, autoplay, play_songs,
             queue: Vec::new(), index: None, uids: 0, generation: 0, loading: false, resume_at: None, ended: false,
             recoveries: 0, skips: 0, radio_asks: 0, radio_pending: None, notes: Vec::new(),
+            shuffle: false, repeat: Repeat::Off, station: false, again: false,
         }
     }
 
@@ -122,13 +220,25 @@ impl Player {
     /// Play `tracks` from the one at `at`, in place of the queue but for the songs the
     /// listener added.
     pub fn play(&mut self, tracks: Vec<Track>, at: usize) {
-        if at >= tracks.len() {
-            return;
+        if at < tracks.len() {
+            self.play_list(tracks, Some(at));
         }
+    }
+
+    /// Play all of `tracks`: from the first, or shuffled from any.
+    pub fn play_all(&mut self, tracks: Vec<Track>) {
+        if !tracks.is_empty() {
+            self.play_list(tracks, None);
+        }
+    }
+
+    fn play_list(&mut self, tracks: Vec<Track>, at: Option<usize>) {
         let list = tracks.into_iter().map(|t| self.entry(t, Origin::List)).collect();
+        let (list, at) = arranged(list, at, self.shuffle);
         self.queue = replaced(std::mem::take(&mut self.queue), self.index, list, at);
         self.index = Some(at);
         self.radio_pending = None;
+        self.station = false;
         self.play_current();
     }
 
@@ -136,7 +246,51 @@ impl Player {
     /// would be like the last song the listener added.
     pub fn play_radio(&mut self, track: Track) {
         self.play(vec![track.clone()], 0);
+        self.station = true;
         self.ask_radio(track);
+    }
+
+    pub fn toggle_shuffle(&mut self) {
+        self.shuffle = !self.shuffle;
+        let Some(index) = self.index else { return };
+        if self.shuffle {
+            shuffle_rest(&mut self.queue, index);
+        } else {
+            let (queue, index) = unshuffled(std::mem::take(&mut self.queue), index);
+            (self.queue, self.index) = (queue, Some(index));
+        }
+        self.queue_changed();
+    }
+
+    /// Repeat goes from off to all, to one, to off.
+    pub fn next_repeat(&mut self) {
+        self.repeat = self.repeat.next();
+        if self.repeat == Repeat::All && !self.station {
+            self.radio_pending = None;
+            // One that's playing stays, as does what came before it.
+            let from = self.index.map_or(0, |i| i + 1);
+            let mut at = 0;
+            self.queue.retain(|e| {
+                at += 1;
+                at <= from || e.origin != Origin::Radio
+            });
+        }
+        self.queue_changed();
+        self.top_up();
+    }
+
+    /// Another song may be next.
+    fn queue_changed(&mut self) {
+        self.notes.push(Note::Queue);
+        if !self.loading {
+            self.prefetch();
+        }
+    }
+
+    /// The song after the current one.
+    fn following(&self) -> Option<usize> {
+        let next = self.index? + 1;
+        if next < self.queue.len() { Some(next) } else { (self.repeat == Repeat::All).then_some(0) }
     }
 
     pub fn play_index(&mut self, at: usize) {
@@ -172,6 +326,7 @@ impl Player {
 
     fn play_current(&mut self) {
         self.recoveries = 0;
+        self.again = false;
         self.start(Duration::ZERO, true);
     }
 
@@ -229,7 +384,7 @@ impl Player {
 
     /// Asks for songs like the last one once it's playing.
     fn top_up(&mut self) {
-        if !self.autoplay || self.radio_pending.is_some() || self.index.is_none_or(|i| i + 1 < self.queue.len()) {
+        if !self.autoplay || self.repeat == Repeat::All || self.radio_pending.is_some() || self.index.is_none_or(|i| i + 1 < self.queue.len()) {
             return;
         }
         let Some(t) = self.current().cloned() else { return };
@@ -243,9 +398,9 @@ impl Player {
     }
 
     pub fn next(&mut self) {
-        match self.index {
-            Some(i) if i + 1 < self.queue.len() => self.play_index(i + 1),
-            Some(_) => {
+        match self.following() {
+            Some(i) => self.play_index(i),
+            None if self.index.is_some() => {
                 self.notes.push(Note::Say(crate::tr!("wx-queue-end").to_owned()));
                 self.top_up();
             }
@@ -306,14 +461,22 @@ impl Player {
             AudioEvent::Started { generation } if generation == self.generation => {
                 self.loading = false;
                 self.skips = 0;
-                if self.recoveries == 0 && let Some(t) = self.current().cloned() {
+                if self.recoveries == 0 && !self.again && let Some(t) = self.current().cloned() {
                     self.notes.push(Note::Started(t));
                 }
                 self.prefetch();
             }
-            AudioEvent::Finished { generation } if generation == self.generation => match self.index {
-                Some(i) if i + 1 < self.queue.len() => self.play_index(i + 1),
-                _ => {
+            AudioEvent::Finished { generation } if generation == self.generation => match self.following() {
+                _ if self.repeat == Repeat::One => {
+                    self.play_current();
+                    self.again = true;
+                }
+                Some(i) => {
+                    let again = self.index == Some(i);
+                    self.play_index(i);
+                    self.again = again;
+                }
+                None => {
                     self.hold(Duration::ZERO);
                     self.ended = true;
                     self.top_up();
@@ -338,7 +501,7 @@ impl Player {
 
     /// Fetches the next song ahead, for it to start at once.
     fn prefetch(&self) {
-        let Some(t) = self.index.and_then(|i| self.queue.get(i + 1)).map(|e| &e.track) else { return };
+        let Some(t) = self.following().and_then(|i| self.queue.get(i)).map(|e| &e.track) else { return };
         self.backend.request(Req::Prefetch { video_id: t.id.clone(), song_of: self.song_of(t), ask: None, restored: None });
     }
 
@@ -386,7 +549,7 @@ impl Player {
     fn on_play_error(&mut self, msg: &str) {
         self.hold(Duration::ZERO);
         let title = self.current().map(|t| t.title.clone()).unwrap_or_default();
-        let has_next = self.index.is_some_and(|i| i + 1 < self.queue.len());
+        let has_next = self.following().is_some_and(|i| self.index != Some(i));
         // The account or the connection is what's wrong: the next song would fail too.
         let blocked = {
             let m = msg.to_ascii_lowercase();
@@ -424,6 +587,52 @@ mod tests {
         // In the radio already: after what's been added since, never before the song playing.
         assert_eq!(place(&q, 3, false), 4);
         assert_eq!(place(&q, 4, false), 5);
+    }
+
+    fn numbered(songs: &[(&str, u64, Origin)]) -> Vec<Entry> {
+        songs.iter().map(|(id, uid, origin)| Entry { uid: *uid, track: Track { id: (*id).into(), ..Default::default() }, origin: *origin }).collect()
+    }
+
+    #[test]
+    fn shuffled_a_list_starts_with_the_song_chosen_and_has_them_all() {
+        use Origin::List;
+        let list = || queue(&[("1", List), ("2", List), ("3", List), ("4", List)]);
+        let (q, at) = arranged(list(), Some(2), true);
+        assert_eq!((ids(&q)[0], at), ("3", 0));
+        for from in [Some(2), None] {
+            let (q, _) = arranged(list(), from, true);
+            let mut all = ids(&q);
+            all.sort_unstable();
+            assert_eq!(all, ["1", "2", "3", "4"]);
+        }
+        let (q, at) = arranged(list(), Some(2), false);
+        assert_eq!((ids(&q), at), (vec!["1", "2", "3", "4"], 2));
+    }
+
+    #[test]
+    fn shuffle_moves_only_the_lists_songs_to_come() {
+        use Origin::{Added, List, Radio};
+        let mut q = queue(&[("1", List), ("2", List), ("x", Added), ("3", List), ("4", List), ("r", Radio)]);
+        shuffle_rest(&mut q, 1);
+        let mut now = ids(&q);
+        assert_eq!((&now[..3], now[5]), (&["1", "2", "x"][..], "r"));
+        now[3..5].sort_unstable();
+        assert_eq!(now[3..5], ["3", "4"]);
+        // The last song: nothing to shuffle.
+        shuffle_rest(&mut q, 5);
+    }
+
+    #[test]
+    fn shuffle_off_goes_on_from_the_song_playing() {
+        use Origin::{Added, List, Radio};
+        let songs = [("3", 3, List), ("x", 9, Added), ("2", 2, List), ("y", 10, Added), ("4", 4, List), ("1", 1, List), ("z", 11, Added), ("r", 12, Radio)];
+        let (q, at) = unshuffled(numbered(&songs), 2);
+        assert_eq!((ids(&q), at), (vec!["1", "x", "2", "y", "3", "4", "z", "r"], 2));
+        // On an added song, from the list's song before it.
+        let (q, at) = unshuffled(numbered(&songs), 1);
+        assert_eq!((ids(&q), at), (vec!["1", "2", "3", "x", "4", "y", "z", "r"], 3));
+        let (q, at) = unshuffled(numbered(&[("x", 9, Added), ("2", 2, List), ("1", 1, List)]), 0);
+        assert_eq!((ids(&q), at), (vec!["x", "1", "2"], 0));
     }
 
     #[test]

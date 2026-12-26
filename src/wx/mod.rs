@@ -41,11 +41,13 @@ impl Original {
 struct Settings {
     volume: Option<f32>,
     announce: bool,
+    shuffle: bool,
+    repeat: player::Repeat,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: None, announce: true }
+        Self { volume: None, announce: true, shuffle: false, repeat: player::Repeat::Off }
     }
 }
 
