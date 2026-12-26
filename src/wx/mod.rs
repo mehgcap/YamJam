@@ -10,6 +10,7 @@ mod lyrics;
 mod player;
 mod rows;
 mod settings;
+mod updates;
 mod window;
 
 use std::collections::HashMap;
@@ -47,11 +48,13 @@ struct Settings {
     repeat: player::Repeat,
     /// The Settings dialog's, once it's been used.
     chosen: Option<settings::Choices>,
+    /// When to look for updates by itself again, in Unix seconds.
+    updates_after: u64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: None, announce: true, shuffle: false, repeat: player::Repeat::Off, chosen: None }
+        Self { volume: None, announce: true, shuffle: false, repeat: player::Repeat::Off, chosen: None, updates_after: 0 }
     }
 }
 

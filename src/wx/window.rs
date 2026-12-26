@@ -21,7 +21,7 @@ use super::lyrics::{self, Sheet};
 use super::player::{Note, Player, Repeat, Saved};
 use super::rows::{self, Row};
 use super::settings::{self, Choices};
-use super::{Core, Original, Settings, wake};
+use super::{Core, Original, Settings, updates, wake};
 use crate::audio::AudioEvent;
 use crate::backend::{ArtistPage, Backend, Req, Resp, SearchResults, SearchSection};
 use crate::lyrics::{LyricsSet, Sync};
@@ -176,13 +176,14 @@ enum Cmd {
     SignOut,
     /// Shown by the menu itself (see `show_settings`).
     Settings,
+    CheckUpdates,
 }
 
 const FIRST_ID: Id = ID_HIGHEST + 100;
 const FIRST_TAB_ID: Id = FIRST_ID + 100;
 
 /// The commands with a menu item, whose place here is their id's.
-const MENU: [Cmd; 26] = [
+const MENU: [Cmd; 27] = [
     Cmd::SignIn,
     Cmd::Refresh,
     Cmd::PlayPause,
@@ -209,6 +210,7 @@ const MENU: [Cmd; 26] = [
     Cmd::SignOut,
     Cmd::Lyrics,
     Cmd::Settings,
+    Cmd::CheckUpdates,
 ];
 
 fn id_of(cmd: Cmd) -> Id {
@@ -392,6 +394,11 @@ pub fn open(core: Core, original: Original, settings: Settings) {
         app.backend.warm_signed_in();
         app.backend.request(Req::Account);
     }
+    let look = app.choices.check_updates && updates::due(app.settings.updates_after);
+    if look {
+        app.settings.updates_after = updates::next();
+        app.settings.save(app.backend.data_dir());
+    }
     let shell = Rc::new(Shell { app: RefCell::new(app), inbox: RefCell::default() });
     SHELL.with(|s| *s.borrow_mut() = Some(shell));
 
@@ -408,6 +415,8 @@ pub fn open(core: Core, original: Original, settings: Settings) {
             // Asked outside of any command, for songs to go on meanwhile.
             if cmd == Cmd::Settings {
                 show_settings();
+            } else if cmd == Cmd::CheckUpdates {
+                updates::check(&frame, true);
             } else if cmd != Cmd::SignOut || sure_to_sign_out(&frame) {
                 send(cmd);
             }
@@ -442,7 +451,11 @@ pub fn open(core: Core, original: Original, settings: Settings) {
         frame.centre();
     }
     frame.show(true);
+    ship_shape::ui::bring_to_front_after_update(&frame);
     send(Cmd::GoTab(Tab::ForYou));
+    if look {
+        updates::check(&frame, false);
+    }
 }
 
 /// The keys a list has besides the menus' own.
@@ -618,11 +631,14 @@ fn menu_bar(settings: &Settings) -> MenuBar {
         go = go.append_item(FIRST_TAB_ID + i as Id, &format!("{}\tCtrl+{}", tab.title(), (i + 1) % 10), "");
     }
 
+    let help = item(Menu::builder(), Cmd::CheckUpdates, crate::tr!("wx-check-updates"), "").build();
+
     MenuBar::builder()
         .append(file, crate::tr!("wx-menu-file"))
         .append(playback, crate::tr!("wx-menu-playback"))
         .append(row.build(), crate::tr!("wx-menu-item"))
         .append(go.build(), crate::tr!("wx-menu-go"))
+        .append(help, crate::tr!("wx-menu-help"))
         .build()
 }
 
@@ -703,7 +719,7 @@ impl App {
             Cmd::Refresh => self.refresh(),
             Cmd::SignIn => self.sign_in(),
             Cmd::SignOut => self.backend.request(Req::Logout),
-            Cmd::Settings => {}
+            Cmd::Settings | Cmd::CheckUpdates => {}
             Cmd::PlayPause => match self.player.toggle() {
                 Some(true) => {}
                 Some(false) => self.say(crate::tr!("wx-paused")),

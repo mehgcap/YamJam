@@ -22,6 +22,7 @@ wx-menu-file = &File
 wx-menu-playback = &Playback
 wx-menu-item = &Selected
 wx-menu-go = &Go
+wx-menu-help = &Help
 wx-sign-in = &Sign in to Google…
 wx-switch-account = S&witch Google account…
 wx-sign-out-menu = Sign &out…
@@ -69,7 +70,13 @@ wx-set-even-volume = &Even out volume between songs
 wx-set-high-quality = High audio &quality
 wx-set-autoplay = &Keep playing similar songs when the queue ends
 wx-set-hide-explicit = &Hide explicit songs
+wx-set-check-updates = &Check for updates when the app opens
 wx-ok = OK
+
+# Updates
+wx-check-updates = Check for &updates…
+wx-title-updates = Updates
+wx-cant-update = This copy can't update itself. Get the newest version from github.com/mehgcap/ytm-rs-accessible/releases.
 
 # Lyrics
 wx-title-lyrics = Lyrics for { $song }

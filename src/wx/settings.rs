@@ -18,11 +18,13 @@ pub struct Choices {
     pub high_quality: bool,
     pub autoplay: bool,
     pub hide_explicit: bool,
+    /// Look for a newer version when the app opens. This interface's own.
+    pub check_updates: bool,
 }
 
 impl Default for Choices {
     fn default() -> Self {
-        Self { device: String::new(), device_name: String::new(), even_volume: true, high_quality: true, autoplay: true, hide_explicit: false }
+        Self { device: String::new(), device_name: String::new(), even_volume: true, high_quality: true, autoplay: true, hide_explicit: false, check_updates: true }
     }
 }
 
@@ -36,6 +38,7 @@ impl Choices {
             high_quality: original.on("high_quality", true),
             autoplay: original.on("autoplay", true),
             hide_explicit: original.on("hide_explicit", false),
+            ..Self::default()
         }
     }
 
@@ -98,6 +101,7 @@ pub fn show(parent: &Frame, now: &Choices) -> Option<Choices> {
     let high_quality = check(crate::tr!("wx-set-high-quality"), now.high_quality);
     let autoplay = check(crate::tr!("wx-set-autoplay"), now.autoplay);
     let hide_explicit = check(crate::tr!("wx-set-hide-explicit"), now.hide_explicit);
+    let check_updates = check(crate::tr!("wx-set-check-updates"), now.check_updates);
 
     let ok = Button::builder(&panel).with_id(ID_OK).with_label(crate::tr!("wx-ok")).build();
     let cancel = Button::builder(&panel).with_id(ID_CANCEL).with_label(crate::tr!("wx-cancel")).build();
@@ -125,6 +129,7 @@ pub fn show(parent: &Frame, now: &Choices) -> Option<Choices> {
             high_quality: high_quality.get_value(),
             autoplay: autoplay.get_value(),
             hide_explicit: hide_explicit.get_value(),
+            check_updates: check_updates.get_value(),
         }
     });
     dialog.destroy();
