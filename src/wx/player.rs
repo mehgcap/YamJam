@@ -24,10 +24,42 @@ pub enum Note {
     Queue,
 }
 
+/// How a song came to be in the queue.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Origin {
+    /// With the list it was played from.
+    List,
+    /// The listener queued it.
+    Added,
+    /// It's like the songs before it, for when they run out.
+    Radio,
+}
+
 pub struct Entry {
     /// Its own, as a song can be queued twice.
     pub uid: u64,
     pub track: Track,
+    origin: Origin,
+}
+
+/// Where a song the listener adds goes while the one at `index` plays: right after it
+/// (`next`), or last, but ahead of the songs the radio added.
+fn place(queue: &[Entry], index: usize, next: bool) -> usize {
+    let after = index + 1;
+    if next {
+        return after;
+    }
+    (after..queue.len()).find(|i| queue[*i].origin == Origin::Radio).unwrap_or(queue.len())
+}
+
+/// `queue` with `list` in its place, from the song at `at`. What the listener had added and
+/// not yet heard stays, right after that song.
+fn replaced(queue: Vec<Entry>, index: Option<usize>, mut list: Vec<Entry>, at: usize) -> Vec<Entry> {
+    let heard = index.map_or(0, |i| i + 1);
+    let kept: Vec<_> =
+        queue.into_iter().skip(heard).filter(|e| e.origin == Origin::Added && e.track.id != list[at].track.id).collect();
+    list.splice(at + 1..at + 1, kept);
+    list
 }
 
 pub struct Player {
@@ -82,20 +114,29 @@ impl Player {
         self.audio.status.duration()
     }
 
-    fn entry(&mut self, track: Track) -> Entry {
+    fn entry(&mut self, track: Track, origin: Origin) -> Entry {
         self.uids += 1;
-        Entry { uid: self.uids, track }
+        Entry { uid: self.uids, track, origin }
     }
 
-    /// Play `tracks` from the one at `at`, in place of the queue.
+    /// Play `tracks` from the one at `at`, in place of the queue but for the songs the
+    /// listener added.
     pub fn play(&mut self, tracks: Vec<Track>, at: usize) {
         if at >= tracks.len() {
             return;
         }
-        self.queue = tracks.into_iter().map(|t| self.entry(t)).collect();
+        let list = tracks.into_iter().map(|t| self.entry(t, Origin::List)).collect();
+        self.queue = replaced(std::mem::take(&mut self.queue), self.index, list, at);
         self.index = Some(at);
         self.radio_pending = None;
         self.play_current();
+    }
+
+    /// Play `track`, and songs like it. They're asked for here, as at the queue's end they
+    /// would be like the last song the listener added.
+    pub fn play_radio(&mut self, track: Track) {
+        self.play(vec![track.clone()], 0);
+        self.ask_radio(track);
     }
 
     pub fn play_index(&mut self, at: usize) {
@@ -105,11 +146,11 @@ impl Player {
         }
     }
 
-    /// Queue `track`: after the song playing (`next`), or last.
+    /// Queue `track`: after the song playing (`next`), or after all but the radio's songs.
     pub fn enqueue(&mut self, track: Track, next: bool) {
         let Some(index) = self.index else { return self.play(vec![track], 0) };
-        let entry = self.entry(track);
-        let at = if next { index + 1 } else { self.queue.len() };
+        let entry = self.entry(track, Origin::Added);
+        let at = place(&self.queue, index, next);
         self.queue.insert(at, entry);
         self.notes.push(Note::Queue);
         if std::mem::take(&mut self.ended) {
@@ -192,6 +233,10 @@ impl Player {
             return;
         }
         let Some(t) = self.current().cloned() else { return };
+        self.ask_radio(t);
+    }
+
+    fn ask_radio(&mut self, t: Track) {
         self.radio_asks += 1;
         self.radio_pending = Some(self.radio_asks);
         self.backend.request(Req::Radio { song_of: self.song_of(&t), seed: t.id, smart: false, mix: None, ask: self.radio_asks });
@@ -323,7 +368,7 @@ impl Player {
         let before = self.queue.len();
         for t in tracks {
             if !self.queue.iter().any(|e| e.track.id == t.id) {
-                let entry = self.entry(t);
+                let entry = self.entry(t, Origin::Radio);
                 self.queue.push(entry);
             }
         }
@@ -355,5 +400,40 @@ impl Player {
             self.skips = 0;
             self.notes.push(Note::Say(crate::tr!("status-track-failed", title = title.as_str(), reason = msg)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(songs: &[(&str, Origin)]) -> Vec<Entry> {
+        songs.iter().map(|(id, origin)| Entry { uid: 0, track: Track { id: (*id).into(), ..Default::default() }, origin: *origin }).collect()
+    }
+
+    fn ids(queue: &[Entry]) -> Vec<&str> {
+        queue.iter().map(|e| e.track.id.as_str()).collect()
+    }
+
+    #[test]
+    fn an_added_song_goes_ahead_of_the_radio() {
+        use Origin::{Added, List, Radio};
+        let q = queue(&[("a", List), ("b", List), ("c", Added), ("r", Radio), ("s", Radio)]);
+        assert_eq!(place(&q, 0, false), 3);
+        assert_eq!(place(&q, 0, true), 1);
+        // In the radio already: after what's been added since, never before the song playing.
+        assert_eq!(place(&q, 3, false), 4);
+        assert_eq!(place(&q, 4, false), 5);
+    }
+
+    #[test]
+    fn a_new_list_keeps_the_added_songs_not_yet_heard() {
+        use Origin::{Added, List, Radio};
+        let old = || queue(&[("heard", Added), ("a", List), ("x", Added), ("b", List), ("y", Added), ("r", Radio)]);
+        let list = || queue(&[("1", List), ("2", List), ("3", List)]);
+        assert_eq!(ids(&replaced(old(), Some(1), list(), 1)), ["1", "2", "x", "y", "3"]);
+        // One of them chosen outright plays once.
+        assert_eq!(ids(&replaced(old(), Some(1), queue(&[("x", List)]), 0)), ["x", "y"]);
+        assert_eq!(ids(&replaced(Vec::new(), None, list(), 0)), ["1", "2", "3"]);
     }
 }

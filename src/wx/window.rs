@@ -486,8 +486,8 @@ fn menu_bar(announce: bool) -> MenuBar {
     for (cmd, label, keys) in [
         (Cmd::Open, crate::tr!("wx-open"), ""),
         (Cmd::PlayAll, crate::tr!("wx-play-all"), "Ctrl+Enter"),
-        (Cmd::PlayNext, crate::tr!("wx-play-next"), "Ctrl+Shift+E"),
-        (Cmd::AddQueue, crate::tr!("wx-add-queue"), "Ctrl+E"),
+        (Cmd::PlayNext, crate::tr!("wx-play-next"), "Ctrl+Shift+Q"),
+        (Cmd::AddQueue, crate::tr!("wx-add-queue"), "Ctrl+Q"),
         (Cmd::Remove, crate::tr!("wx-remove-queue"), ""),
         (Cmd::StartRadio, crate::tr!("wx-start-radio"), "Ctrl+R"),
         (Cmd::Like, crate::tr!("wx-like"), ""),
@@ -556,7 +556,7 @@ impl App {
             }
             Cmd::StartRadio => {
                 if let Some(t) = self.selected_track() {
-                    self.player.play(vec![t], 0);
+                    self.player.play_radio(t);
                 }
             }
             Cmd::Like => {
