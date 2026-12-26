@@ -1,6 +1,53 @@
 <div align="center">
   <img src="assets/icon/icon.png" alt="Aeri app icon" width="96">
-  <h1>Aeri</h1>
+  # Aeri
+  
+## Modifications by Mehgcap
+
+I forked this project and had Claude make changes. Please note that all modifications to the original project were done by Claude and tested by me. I am a developer, but I didn't code anything in this project myself. I just wanted a fast, accessible, nice desktop experience for Youtube Music, so I found YTM-RS and asked Claude to rework the UI. My contribution was writing this section of the Readme.
+
+This also meant removing several features that I don't need or can't see. Animations, cover art, last.fm/ListenBrains support, lyrics syncing, and a few other things are gone in this version. In return, though, the following improvements were made.
+
+* more hotkeys
+* simple lists of playlists, songs, stations, suggestions, and the like
+* a tabbed interface with ten tabs (For You, Mixes, Suggestions, and more), where each tab can be jumped to with ctrl-1 through ctrl-0
+* a simple lyrics view that shows the lyrics in a text box; alt-j jumps you to the line currently being sung when supported
+* more hotkeys and menu items than the original
+
+The following hotkeys are supported within the app. Note that media keys are supported even when the app is not in focus.
+
+* ctrl-1 through ctrl-0: jump to the tab with that number
+* enter: play what you're on, such as a song in a search results list or the current playlist
+* ctrl-enter: open a playlist, album, or other group of songs to see each track individually
+* escape: close a song list, search, lyrics view, or other dialog
+* f5: refresh current tab
+* ctrl-p: play/pause
+* ctrl-b: previous track
+* ctrl-n: next track
+* ctrl-up: volume up
+* ctrl-down: volume down
+* ctrl-i: speak now playing song information
+* ctrl-l: like the song that is currently playing
+* ctrl-y: open lyrics for current song
+* alt-j: when in a lyrics dialog, jump to the line being sung (not all songs support lyric retrieval or syncing)
+* ctrl-s: shuffle current playlist
+* ctrl-t: switch between repeat off, repeat all songs, and repeat current song
+* ctrl-q: add the song you're focused on to the end of the queue, which is the list of songs waiting to play
+* ctrl-shift-q: play the song you're on next, right after the current song, then continue with the rest of the queue
+* delete: when in the queue tab (ctrl-0), remove the song you're on from the queue
+* ctrl-r: start a radio station from the song you're on (if you have enabled the option to play similar songs when the current song ends, this option does the exact same thing)
+* ctrl-comma: open the settings screen
+
+The following features from the original app do not appear in this version at all:
+
+* support for local uploads
+* podcast support
+* support for downloading songs to listen to offline
+* cover art, animations, and other visual effects and features
+* some playback options, such as crossfade
+
+The remainder of this file is from the original project.
+  
   <p><strong>YouTube Music in a fast, native desktop app.</strong></p>
   <p>Built in Rust with egui and rodio. No Electron, no browser-based player, and around 130 MB of memory while playing.</p>
   <p>Aeri used to be called ytm-rs. This repository, the command and some file names still use that name.</p>
