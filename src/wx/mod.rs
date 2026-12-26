@@ -1,0 +1,181 @@
+//! The accessible interface (`--features wx-ui`), in place of the original one in `ui`:
+//! native controls in tabs of plain lists, for browsing and playing with a screen reader.
+//! Everything under it (`backend`, `audio`, `stream`, `ytm`…) is the original's, as it is.
+//!
+//! It shares the original's data folder and sign-in, so only one of the two runs at a time
+//! (see `alone`). It reads the original's settings (`app.ron`) and never writes them: its
+//! own are in `accessible.json`.
+
+mod player;
+mod rows;
+mod window;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::backend::Backend;
+
+/// The original interface's saved settings, all of them strings.
+struct Original(HashMap<String, String>);
+
+impl Original {
+    fn load(dir: &Path) -> Self {
+        let text = std::fs::read_to_string(dir.join("app.ron")).unwrap_or_default();
+        Self(ron::from_str(&text).unwrap_or_default())
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+
+    fn on(&self, key: &str, default: bool) -> bool {
+        self.get(key).map_or(default, |v| v == "1")
+    }
+}
+
+/// This interface's own settings.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Settings {
+    volume: Option<f32>,
+    announce: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { volume: None, announce: true }
+    }
+}
+
+impl Settings {
+    fn file(dir: &Path) -> PathBuf {
+        dir.join("accessible.json")
+    }
+
+    fn load(dir: &Path) -> Self {
+        std::fs::read(Self::file(dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn save(&self, dir: &Path) {
+        let saved = serde_json::to_vec_pretty(self).map_err(std::io::Error::from).and_then(|b| std::fs::write(Self::file(dir), b));
+        if let Err(e) = saved {
+            log::warn!("settings not saved: {e}");
+        }
+    }
+}
+
+/// Whether this is the only copy running. Two copies refreshing one Google session apart
+/// leave one of them with old cookies, which Google takes for stolen ones and signs out
+/// (see `deeplink::forward_show`). An earlier copy of this one comes to the front; for the
+/// original, which has to be closed first, this says so.
+fn alone(language: Option<&str>) -> bool {
+    let own_running = own_copy_running();
+    if !crate::deeplink::forward_show() {
+        return true;
+    }
+    if !own_running {
+        crate::i18n::init(language);
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title(crate::tr!("wx-app-name"))
+            .set_description(crate::tr!("wx-other-running"))
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
+    false
+}
+
+/// Whether another copy of this interface is running. The name it goes by is held until
+/// this process ends.
+#[cfg(windows)]
+fn own_copy_running() -> bool {
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+    // SAFETY: a constant name; the handle is left open on purpose, for as long as this runs.
+    unsafe { CreateMutexW(None, false, windows::core::w!("Local\\ytm-rs-accessible")).is_ok() && GetLastError() == ERROR_ALREADY_EXISTS }
+}
+
+#[cfg(not(windows))]
+fn own_copy_running() -> bool {
+    false
+}
+
+/// Background threads call this when there's something new for the window.
+fn wake() {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if !ASKED.swap(true, Ordering::AcqRel) {
+        wxdragon::call_after(Box::new(|| {
+            ASKED.store(false, Ordering::Release);
+            window::pump();
+        }));
+    }
+    wxdragon::wake_up_idle();
+}
+
+/// Runs the app until its window closes.
+pub fn run() {
+    let dir = crate::data_dir();
+    let original = Original::load(&dir);
+    let language = original.get("language").filter(|l| !l.is_empty());
+    if !alone(language) {
+        return;
+    }
+    crate::init_logging();
+    crate::i18n::init(language);
+    crate::trim::watch();
+    crate::stream::init_dev_hooks();
+    crate::dns::init(&dir);
+    crate::proxy::init(&dir);
+    crate::deeplink::listen(wake);
+    let settings = Settings::load(&dir);
+    let started = wxdragon::main(move |_| match core(&dir, &original, &settings) {
+        Ok(core) => window::open(core, &original, settings),
+        Err(e) => {
+            log::error!("failed to start: {e:#}");
+            crate::show_startup_error(&format!("{e:#}"), false);
+        }
+    });
+    if let Err(e) = started {
+        log::error!("failed to start: {e}");
+        crate::show_startup_error(&e.to_string(), false);
+    }
+}
+
+/// The parts under the interface, and what they say back.
+struct Core {
+    backend: Backend,
+    audio: crate::audio::AudioHandle,
+    responses: crossbeam_channel::Receiver<crate::backend::Resp>,
+    events: crossbeam_channel::Receiver<crate::audio::AudioEvent>,
+}
+
+/// Starts them, set up as the original's settings have them.
+fn core(dir: &Path, original: &Original, settings: &Settings) -> anyhow::Result<Core> {
+    // The original's volume until one is set here. Saved before its slider was logarithmic,
+    // it moves to where it sounds the same.
+    let theirs = original.get("volume").and_then(|v| v.parse().ok()).unwrap_or(0.8f32);
+    let theirs = if original.get("log_volume").is_none() { theirs.cbrt() } else { theirs };
+    // Dev hook: YTM_MUTE starts silent.
+    let volume = if std::env::var_os("YTM_MUTE").is_some() { 0.0 } else { settings.volume.unwrap_or(theirs).clamp(0.0, 1.0) };
+    let device = crate::destination::Destination::parse(original.get("output_device").unwrap_or_default());
+    crate::destination::set_allowed(original.on("local_network", false));
+
+    let (audio_tx, events) = crossbeam_channel::unbounded();
+    let audio = crate::audio::spawn(volume, original.on("log_volume", true), device, audio_tx, wake);
+    audio.set_normalize(original.get("normalize").map_or_else(Default::default, crate::audio::Normalize::from_key));
+    audio.set_pause_fade(original.on("pause_fade", true));
+    audio.set_skip_silence(original.on("skip_silence", false));
+
+    let (resp_tx, responses) = crossbeam_channel::unbounded();
+    let backend = Backend::new(dir.to_owned(), resp_tx, audio.clone(), Arc::new(wake))?;
+    backend.set_high_quality(original.on("high_quality", true));
+    backend.set_backup_stream(original.on("backup_stream", false));
+    backend.set_music_premium(original.on("music_premium", false));
+    backend.set_hide_explicit(original.on("hide_explicit", false), original.on("restricted_mode", false));
+    let country = original.get("content_country").or(crate::locale::system_country());
+    backend.set_locale(crate::locale::Locale::from_codes(original.get("content_language"), country));
+    crate::ytm::set_podcasts(false);
+    Ok(Core { backend, audio, responses, events })
+}

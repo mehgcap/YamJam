@@ -90,6 +90,8 @@ mod webmusic;
 mod ytdlp;
 mod ytm;
 mod vault;
+#[cfg(feature = "wx-ui")]
+mod wx;
 mod ytmapi;
 
 use std::sync::{Arc, OnceLock};
@@ -100,6 +102,7 @@ use crossbeam_channel::unbounded;
 pub const DEFAULT_SIZE: [f32; 2] = [1200.0, 780.0];
 pub const MIN_SIZE: [f32; 2] = [760.0, 480.0];
 
+#[cfg_attr(feature = "wx-ui", allow(unreachable_code))]
 fn main() -> eframe::Result {
     // glibc gives each thread that allocates its own heap (up to 8 per core), and what a
     // song frees in one isn't reused by the next song's threads: on Linux the app grew a
@@ -147,6 +150,12 @@ fn main() -> eframe::Result {
             turnstile::child_main(dir.into());
             return Ok(());
         }
+    }
+    // The accessible interface in place of this one: the rest of this is the original's.
+    #[cfg(feature = "wx-ui")]
+    {
+        wx::run();
+        return Ok(());
     }
     // A link (a jam's, or a song, album, artist or playlist on YouTube Music or YouTube):
     // hand it to the running instance if there is one, else open it once this one is up.
@@ -461,7 +470,8 @@ fn log_file_path() -> Option<std::path::PathBuf> {
     if cfg!(debug_assertions) {
         return None;
     }
-    Some(data_dir().join("aeri.log"))
+    // The accessible interface shares the data folder, not the log.
+    Some(data_dir().join(if cfg!(feature = "wx-ui") { "accessible.log" } else { "aeri.log" }))
 }
 
 #[cfg(windows)]
@@ -531,7 +541,7 @@ fn init_logging() {
             let _ = std::fs::create_dir_all(dir);
         }
         // The last run's log too: reopening the app after a problem would otherwise wipe it.
-        if std::env::var_os("YTM_LOG").is_none_or(|v| v.is_empty()) {
+        if !cfg!(feature = "wx-ui") && std::env::var_os("YTM_LOG").is_none_or(|v| v.is_empty()) {
             keep_last_log(&data_dir());
         }
         if let Ok(file) = std::fs::File::create(&path) {

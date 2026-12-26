@@ -1,0 +1,1152 @@
+//! The window: a tab for each part of YouTube Music, each a list, with a menu bar that has
+//! every command and its keys. Opening an album, playlist, artist or category shows it in
+//! the same tab, and Back returns to the row it was opened from.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use live_region::{Priority, announce_with_priority, set_live_region};
+use quiet_list::{QuietList, Select};
+use souvlaki::MediaControlEvent;
+use wxdragon::event::WindowEventData;
+use wxdragon::id::ID_EXIT;
+use wxdragon::menus::menu::MenuBuilder;
+use wxdragon::prelude::*;
+
+use super::player::{Note, Player};
+use super::rows::{self, Row};
+use super::{Core, Original, Settings, wake};
+use crate::audio::AudioEvent;
+use crate::backend::{ArtistPage, Backend, Req, Resp, SearchResults, SearchSection};
+use crate::model::{Link, Shelf, Target, Track};
+use crate::ytm::Scope;
+
+/// Pages of Home asked for: each has a few more shelves.
+const HOME_PAGES: u32 = 6;
+const VOLUME_STEP: f32 = 0.05;
+const SEEK_STEP: i64 = 10;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Tab {
+    ForYou,
+    Mixes,
+    Suggestions,
+    Explore,
+    Moods,
+    Playlists,
+    Albums,
+    Artists,
+    History,
+    Queue,
+    Search,
+}
+
+impl Tab {
+    /// In the order of the tabs, and of Ctrl+1 to Ctrl+9 and Ctrl+0. Search has Ctrl+F.
+    const ALL: [Self; 11] =
+        [Self::ForYou, Self::Mixes, Self::Suggestions, Self::Explore, Self::Moods, Self::Playlists, Self::Albums, Self::Artists, Self::History, Self::Queue, Self::Search];
+    const HOME: [Self; 3] = [Self::ForYou, Self::Mixes, Self::Suggestions];
+    const LIBRARY: [Self; 3] = [Self::Playlists, Self::Albums, Self::Artists];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::ForYou => crate::tr!("wx-tab-for-you"),
+            Self::Mixes => crate::tr!("wx-tab-mixes"),
+            Self::Suggestions => crate::tr!("wx-tab-suggestions"),
+            Self::Explore => crate::tr!("wx-tab-explore"),
+            Self::Moods => crate::tr!("wx-tab-moods"),
+            Self::Playlists => crate::tr!("wx-tab-playlists"),
+            Self::Albums => crate::tr!("wx-tab-albums"),
+            Self::Artists => crate::tr!("wx-tab-artists"),
+            Self::History => crate::tr!("wx-tab-history"),
+            Self::Queue => crate::tr!("wx-tab-queue"),
+            Self::Search => crate::tr!("wx-tab-search"),
+        }
+    }
+
+    fn source(self) -> Source {
+        match self {
+            Self::ForYou | Self::Mixes | Self::Suggestions => Source::Home,
+            Self::Explore | Self::Moods => Source::Explore,
+            Self::Playlists | Self::Albums | Self::Artists => Source::Library,
+            Self::History => Source::History,
+            Self::Queue | Self::Search => Source::None,
+        }
+    }
+
+    fn at(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or(Self::ForYou)
+    }
+}
+
+/// What fills a tab: some share one answer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Source {
+    Home,
+    Explore,
+    Library,
+    History,
+    None,
+}
+
+/// What a request on its way is for.
+#[derive(Clone, PartialEq, Debug)]
+enum Load {
+    Source(Source),
+    Collection(Tab),
+    Artist(Tab, String),
+    Mood(Tab, String),
+    Search(String),
+}
+
+impl Load {
+    /// The tab it opens a page in, or the search's.
+    fn tab(&self) -> Option<Tab> {
+        match self {
+            Load::Source(_) => None,
+            Load::Collection(tab) | Load::Artist(tab, _) | Load::Mood(tab, _) => Some(*tab),
+            Load::Search(_) => Some(Tab::Search),
+        }
+    }
+}
+
+/// A list as it's shown: a tab's own, or a page opened from it.
+struct View {
+    id: u64,
+    title: String,
+    rows: Vec<Row>,
+    keys: Vec<u64>,
+    /// The row to come back to.
+    selected: Option<u64>,
+    /// The playlist load its next songs come with.
+    load: u64,
+    artist: Option<ArtistPage>,
+}
+
+struct Page {
+    list: Rc<QuietList<u64>>,
+    /// The tab's own list first, then the pages opened from it.
+    views: Vec<View>,
+}
+
+/// What the listener asked for, from a menu, a key or a list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Cmd {
+    Pump,
+    Tick,
+    TabShown(Tab),
+    GoTab(Tab),
+    Find,
+    SearchNow,
+    Open,
+    PlayAll,
+    PlayNext,
+    AddQueue,
+    Remove,
+    StartRadio,
+    Like,
+    GoArtist,
+    GoAlbum,
+    Back,
+    Section(bool),
+    Refresh,
+    SignIn,
+    PlayPause,
+    Next,
+    Previous,
+    Seek(i64),
+    Volume(bool),
+    NowPlaying,
+    LikePlaying,
+    ToggleAnnounce,
+}
+
+const FIRST_ID: Id = ID_HIGHEST + 100;
+const FIRST_TAB_ID: Id = FIRST_ID + 100;
+
+/// The commands with a menu item, whose place here is their id's.
+const MENU: [Cmd; 21] = [
+    Cmd::SignIn,
+    Cmd::Refresh,
+    Cmd::PlayPause,
+    Cmd::Next,
+    Cmd::Previous,
+    Cmd::Volume(true),
+    Cmd::Volume(false),
+    Cmd::NowPlaying,
+    Cmd::LikePlaying,
+    Cmd::ToggleAnnounce,
+    Cmd::Open,
+    Cmd::PlayAll,
+    Cmd::PlayNext,
+    Cmd::AddQueue,
+    Cmd::Remove,
+    Cmd::StartRadio,
+    Cmd::Like,
+    Cmd::GoArtist,
+    Cmd::GoAlbum,
+    Cmd::Back,
+    Cmd::Find,
+];
+
+fn id_of(cmd: Cmd) -> Id {
+    MENU.iter().position(|c| *c == cmd).map_or(ID_ANY as Id, |i| FIRST_ID + i as Id)
+}
+
+fn cmd_of(id: Id) -> Option<Cmd> {
+    if id >= FIRST_TAB_ID {
+        return Tab::ALL.get((id - FIRST_TAB_ID) as usize).map(|t| Cmd::GoTab(*t));
+    }
+    MENU.get(usize::try_from(id - FIRST_ID).ok()?).copied()
+}
+
+/// The app's state behind a queue of commands: a control can call back while a command is
+/// being carried out (showing a tab says which one is shown), and that one then waits.
+struct Shell {
+    app: RefCell<App>,
+    inbox: RefCell<VecDeque<Cmd>>,
+}
+
+impl Shell {
+    fn send(&self, cmd: Cmd) {
+        // One of these does for all that have come since.
+        if !(matches!(cmd, Cmd::Pump | Cmd::Tick) && self.inbox.borrow().contains(&cmd)) {
+            self.inbox.borrow_mut().push_back(cmd);
+        }
+        if let Ok(mut app) = self.app.try_borrow_mut() {
+            loop {
+                let next = self.inbox.borrow_mut().pop_front();
+                let Some(cmd) = next else { break };
+                app.run(cmd);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static SHELL: RefCell<Option<Rc<Shell>>> = const { RefCell::new(None) };
+    static TIMER: RefCell<Option<Timer<Frame>>> = const { RefCell::new(None) };
+}
+
+fn send(cmd: Cmd) {
+    let shell = SHELL.with(|s| s.borrow().clone());
+    if let Some(shell) = shell {
+        shell.send(cmd);
+    }
+}
+
+/// Takes what the background threads have sent.
+pub fn pump() {
+    send(Cmd::Pump);
+}
+
+struct App {
+    backend: Backend,
+    audio: crate::audio::AudioHandle,
+    responses: crossbeam_channel::Receiver<Resp>,
+    events: crossbeam_channel::Receiver<AudioEvent>,
+    media: crossbeam_channel::Receiver<MediaControlEvent>,
+    player: Player,
+    settings: Settings,
+    frame: Frame,
+    announcer: StaticText,
+    notebook: Notebook,
+    field: TextCtrl,
+    pages: Vec<Page>,
+    tab: Tab,
+    logged_in: bool,
+    signing_in: Arc<AtomicBool>,
+    /// Told apart by number, for what fails or comes late.
+    loads: HashMap<u64, Load>,
+    ids: u64,
+    /// Sources asked for already.
+    asked: Vec<Source>,
+    home: Vec<Shelf>,
+    home_pages: u32,
+    home_videos: bool,
+    hl: &'static str,
+    results: Option<SearchResults>,
+    status: String,
+}
+
+/// Builds the window and starts loading.
+pub fn open(core: Core, original: &Original, settings: Settings) {
+    let Core { backend, audio, responses, events } = core;
+    let frame = Frame::builder().with_title(crate::tr!("wx-app-name")).with_size(Size::new(900, 640)).build();
+    let panel = Panel::builder(&frame).build();
+    // Says what happens in the background, and shows the last of it.
+    let announcer = StaticText::builder(&panel).with_label("").build();
+    set_live_region(&announcer);
+    let notebook = Notebook::builder(&panel).build();
+    let mut field = None;
+    let pages: Vec<Page> = Tab::ALL
+        .into_iter()
+        .map(|tab| {
+            let page = Panel::builder(&notebook).build();
+            let sizer = BoxSizer::builder(Orientation::Vertical).build();
+            let mut name = tab.title();
+            if tab == Tab::Search {
+                let label = StaticText::builder(&page).with_label(crate::tr!("wx-search-field")).build();
+                let text = TextCtrl::builder(&page).with_style(TextCtrlStyle::ProcessEnter).build();
+                text.on_text_enter(|_| send(Cmd::SearchNow));
+                sizer.add(&label, 0, SizerFlag::All, 4);
+                sizer.add(&text, 0, SizerFlag::Expand | SizerFlag::All, 4);
+                field = Some(text);
+                name = crate::tr!("wx-results");
+            }
+            let label = StaticText::builder(&page).with_label(name).build();
+            sizer.add(&label, 0, SizerFlag::All, 4);
+            let list = Rc::new(QuietList::new(&page, name));
+            sizer.add(&*list, 1, SizerFlag::Expand | SizerFlag::All, 4);
+            page.set_sizer(sizer, true);
+            bind_list(&list);
+            notebook.add_page(&page, tab.title(), tab == Tab::ForYou, None);
+            let first = match tab {
+                Tab::Queue => Row::Info(crate::tr!("wx-queue-empty").to_owned()),
+                Tab::Search => Row::Info(crate::tr!("wx-search-start").to_owned()),
+                _ => Row::Info(crate::tr!("wx-loading").to_owned()),
+            };
+            let id = Tab::ALL.iter().position(|t| *t == tab).unwrap_or_default() as u64;
+            Page { list, views: vec![View { id, title: name.to_owned(), rows: vec![first], keys: Vec::new(), selected: None, load: 0, artist: None }] }
+        })
+        .collect();
+    let sizer = BoxSizer::builder(Orientation::Vertical).build();
+    sizer.add(&notebook, 1, SizerFlag::Expand | SizerFlag::All, 4);
+    sizer.add(&announcer, 0, SizerFlag::Expand | SizerFlag::All, 4);
+    panel.set_sizer(sizer, true);
+    frame.create_status_bar(1, 0, ID_ANY as Id, "status");
+    frame.set_menu_bar(menu_bar(settings.announce));
+    let Some(field) = field else { return };
+
+    let (media_tx, media) = crossbeam_channel::unbounded();
+    let mut controls = crate::media::Media::new(Some(frame.get_handle()), media_tx, crate::media::Direct::new(audio.clone()), wake);
+    controls.set_enabled(true);
+    let player = Player::new(backend.clone(), audio.clone(), Some(controls), original.on("autoplay", true), original.on("play_songs", true));
+
+    let logged_in = backend.is_logged_in();
+    log::info!("signed in: {logged_in}");
+    let hl = crate::locale::Locale::from_codes(original.get("content_language"), None).hl;
+    let ids = Tab::ALL.len() as u64;
+    let mut app = App {
+        backend, audio, responses, events, media, player, settings, frame, announcer, notebook, field, pages,
+        tab: Tab::ForYou, logged_in, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
+        home: Vec::new(), home_pages: 0, home_videos: original.on("home_videos", false), hl, results: None, status: String::new(),
+    };
+    for tab in Tab::ALL {
+        app.show(tab, Select::Start);
+    }
+    app.load(Source::Home);
+    if logged_in {
+        app.backend.warm_signed_in();
+    }
+    let shell = Rc::new(Shell { app: RefCell::new(app), inbox: RefCell::default() });
+    SHELL.with(|s| *s.borrow_mut() = Some(shell));
+
+    notebook.on_page_changed(|e| {
+        if let Some(i) = e.get_selection().and_then(|i| usize::try_from(i).ok()) {
+            send(Cmd::TabShown(Tab::at(i)));
+        }
+        e.base.skip(true);
+    });
+    frame.on_menu(move |e| {
+        if e.get_id() == ID_EXIT {
+            frame.close(false);
+        } else if let Some(cmd) = cmd_of(e.get_id()) {
+            send(cmd);
+        } else {
+            e.skip(true);
+        }
+    });
+    let timer = Timer::new(&frame);
+    timer.on_tick(|_| send(Cmd::Tick));
+    timer.start(500, false);
+    TIMER.with(|t| *t.borrow_mut() = Some(timer));
+    frame.on_close(|e| {
+        // Nothing may reach the window once it's going.
+        TIMER.with(|t| {
+            if let Some(t) = t.borrow().as_ref() {
+                t.stop();
+            }
+        });
+        let shell = SHELL.with(|s| s.borrow_mut().take());
+        if let Some(app) = shell.as_ref().and_then(|s| s.app.try_borrow().ok()) {
+            app.audio.send(crate::audio::AudioCmd::Stop);
+            app.settings.save(app.backend.data_dir());
+        }
+        e.skip(true);
+    });
+
+    // Dev hook: YTM_BACKGROUND opens it out of the way, for automated runs.
+    if std::env::var_os("YTM_BACKGROUND").is_some() {
+        frame.move_window(-4000, 0);
+    } else {
+        frame.centre();
+    }
+    frame.show(true);
+    send(Cmd::GoTab(Tab::ForYou));
+}
+
+/// The keys a list has besides the menus' own.
+fn bind_list(list: &QuietList<u64>) {
+    list.on_activate(|| send(Cmd::Open));
+    list.on_space(|| send(Cmd::PlayPause));
+    list.on_context_menu(context_menu);
+    list.on_key_down(|event| {
+        let WindowEventData::Keyboard(key) = event else { return false };
+        let (control, shift, alt) = (key.control_down(), key.shift_down(), key.alt_down());
+        let cmd = match (key.get_key_code().unwrap_or(0), control, shift, alt) {
+            (WXK_RETURN | WXK_NUMPAD_ENTER, false, false, false) => Cmd::Open,
+            (WXK_BACK | WXK_ESCAPE, false, false, false) => Cmd::Back,
+            (WXK_DELETE, false, false, false) => Cmd::Remove,
+            (WXK_DOWN, false, true, false) => Cmd::Section(true),
+            (WXK_UP, false, true, false) => Cmd::Section(false),
+            (WXK_RIGHT, true, false, false) => Cmd::Seek(SEEK_STEP),
+            (WXK_LEFT, true, false, false) => Cmd::Seek(-SEEK_STEP),
+            _ => return false,
+        };
+        send(cmd);
+        true
+    });
+}
+
+/// The selected row's commands. Shown outside of any command: it stays open as long as the
+/// listener likes, and songs go on meanwhile.
+fn context_menu() {
+    let Some(shell) = SHELL.with(|s| s.borrow().clone()) else { return };
+    let (mut menu, list) = {
+        let Ok(app) = shell.app.try_borrow() else { return };
+        let Some(row) = app.selected_row() else { return };
+        let mut menu = Menu::builder();
+        for (cmd, label) in row_commands(row, app.tab == Tab::Queue) {
+            menu = menu.append_item(id_of(cmd), label, "");
+        }
+        (menu.build(), app.pages[app.tab as usize].list.clone())
+    };
+    if menu.get_item_count() > 0 {
+        list.popup_menu(&mut menu);
+    }
+}
+
+fn row_commands(row: &Row, queue: bool) -> Vec<(Cmd, &'static str)> {
+    let mut out = Vec::new();
+    if row.track().is_some() || row.opens().is_some() {
+        out.push((Cmd::Open, crate::tr!("wx-open")));
+    }
+    if matches!(row.opens(), Some((Target::Album(_) | Target::Playlist(_), _))) {
+        out.push((Cmd::PlayAll, crate::tr!("wx-play-all")));
+    }
+    if let Some(t) = row.track() {
+        out.extend([(Cmd::PlayNext, crate::tr!("wx-play-next")), (Cmd::AddQueue, crate::tr!("wx-add-queue"))]);
+        if queue {
+            out.push((Cmd::Remove, crate::tr!("wx-remove-queue")));
+        }
+        out.extend([(Cmd::StartRadio, crate::tr!("wx-start-radio")), (Cmd::Like, crate::tr!("wx-like"))]);
+        if t.first_artist_id().is_some() {
+            out.push((Cmd::GoArtist, crate::tr!("wx-go-artist")));
+        }
+        if t.album.is_some_and(|a| a.id.is_some()) {
+            out.push((Cmd::GoAlbum, crate::tr!("wx-go-album")));
+        }
+    }
+    out
+}
+
+fn menu_bar(announce: bool) -> MenuBar {
+    let item = |menu: MenuBuilder, cmd: Cmd, label: &str, keys: &str| {
+        let label = if keys.is_empty() { label.to_owned() } else { format!("{label}\t{keys}") };
+        menu.append_item(id_of(cmd), &label, "")
+    };
+    let mut file = Menu::builder();
+    file = item(file, Cmd::SignIn, crate::tr!("wx-sign-in"), "");
+    file = item(file, Cmd::Refresh, crate::tr!("wx-refresh"), "F5");
+    let file = file.append_separator().append_item(ID_EXIT, &format!("{}\tAlt+F4", crate::tr!("wx-exit")), "").build();
+
+    let mut playback = Menu::builder();
+    for (cmd, label, keys) in [
+        (Cmd::PlayPause, crate::tr!("wx-play-pause"), "Ctrl+P"),
+        (Cmd::Next, crate::tr!("wx-next"), "Ctrl+N"),
+        (Cmd::Previous, crate::tr!("wx-previous"), "Ctrl+B"),
+        (Cmd::Volume(true), crate::tr!("wx-volume-up"), "Ctrl+Up"),
+        (Cmd::Volume(false), crate::tr!("wx-volume-down"), "Ctrl+Down"),
+        (Cmd::NowPlaying, crate::tr!("wx-now-playing"), "Ctrl+I"),
+        (Cmd::LikePlaying, crate::tr!("wx-like-playing"), "Ctrl+L"),
+    ] {
+        playback = item(playback, cmd, label, keys);
+    }
+    let playback = playback.append_separator().append_check_item(id_of(Cmd::ToggleAnnounce), crate::tr!("wx-announce"), "").build();
+    playback.check_item(id_of(Cmd::ToggleAnnounce), announce);
+
+    let mut row = Menu::builder();
+    for (cmd, label, keys) in [
+        (Cmd::Open, crate::tr!("wx-open"), ""),
+        (Cmd::PlayAll, crate::tr!("wx-play-all"), "Ctrl+Enter"),
+        (Cmd::PlayNext, crate::tr!("wx-play-next"), "Ctrl+Shift+E"),
+        (Cmd::AddQueue, crate::tr!("wx-add-queue"), "Ctrl+E"),
+        (Cmd::Remove, crate::tr!("wx-remove-queue"), ""),
+        (Cmd::StartRadio, crate::tr!("wx-start-radio"), "Ctrl+R"),
+        (Cmd::Like, crate::tr!("wx-like"), ""),
+        (Cmd::GoArtist, crate::tr!("wx-go-artist"), ""),
+        (Cmd::GoAlbum, crate::tr!("wx-go-album"), ""),
+    ] {
+        row = item(row, cmd, label, keys);
+    }
+
+    let mut go = Menu::builder();
+    go = item(go, Cmd::Back, crate::tr!("wx-back"), "Alt+Left");
+    go = item(go, Cmd::Find, crate::tr!("wx-search"), "Ctrl+F").append_separator();
+    for (i, tab) in Tab::ALL.into_iter().enumerate().filter(|(_, t)| *t != Tab::Search) {
+        go = go.append_item(FIRST_TAB_ID + i as Id, &format!("{}\tCtrl+{}", tab.title(), (i + 1) % 10), "");
+    }
+
+    MenuBar::builder()
+        .append(file, crate::tr!("wx-menu-file"))
+        .append(playback, crate::tr!("wx-menu-playback"))
+        .append(row.build(), crate::tr!("wx-menu-item"))
+        .append(go.build(), crate::tr!("wx-menu-go"))
+        .build()
+}
+
+impl App {
+    fn run(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Pump => self.pump(),
+            Cmd::Tick => {
+                self.pump();
+                self.tick();
+            }
+            Cmd::TabShown(tab) => {
+                self.tab = tab;
+                self.load(tab.source());
+            }
+            Cmd::GoTab(tab) => {
+                self.notebook.set_selection(tab as usize);
+                self.tab = tab;
+                self.load(tab.source());
+                self.pages[tab as usize].list.set_focus();
+            }
+            Cmd::Find => {
+                self.notebook.set_selection(Tab::Search as usize);
+                self.tab = Tab::Search;
+                self.field.set_focus();
+                self.field.select_all();
+            }
+            Cmd::SearchNow => self.search(),
+            Cmd::Open => self.open_row(),
+            Cmd::PlayAll => self.play_all(),
+            Cmd::PlayNext | Cmd::AddQueue => {
+                if let Some(t) = self.selected_track() {
+                    let next = cmd == Cmd::PlayNext;
+                    self.player.enqueue(t, next);
+                    self.say(if next { crate::tr!("wx-queued-next") } else { crate::tr!("wx-queued") });
+                }
+            }
+            Cmd::Remove => {
+                if self.tab == Tab::Queue
+                    && let Some(at) = self.selected_index()
+                    && self.player.remove(at)
+                {
+                    self.say(crate::tr!("wx-removed"));
+                }
+            }
+            Cmd::StartRadio => {
+                if let Some(t) = self.selected_track() {
+                    self.player.play(vec![t], 0);
+                }
+            }
+            Cmd::Like => {
+                let t = self.selected_track();
+                self.like(t);
+            }
+            Cmd::LikePlaying => {
+                let t = self.player.current().cloned();
+                self.like(t);
+            }
+            Cmd::GoArtist => {
+                if let Some((id, name)) = self.selected_track().and_then(|t| t.artists.into_iter().find_map(|a| Some((a.id?, a.name)))) {
+                    self.open_target(&Target::Artist(id), &name);
+                }
+            }
+            Cmd::GoAlbum => {
+                if let Some(Link { name, id: Some(id) }) = self.selected_track().and_then(|t| t.album) {
+                    self.open_target(&Target::Album(id), &name);
+                }
+            }
+            Cmd::Back => self.back(),
+            Cmd::Section(forward) => {
+                let page = &self.pages[self.tab as usize];
+                let Some(view) = page.views.last() else { return };
+                if let Some(to) = page.list.selected_index().and_then(|at| rows::jump(&view.rows, at, forward)) {
+                    page.list.select(view.keys.get(to));
+                }
+            }
+            Cmd::Refresh => self.refresh(),
+            Cmd::SignIn => self.sign_in(),
+            Cmd::PlayPause => match self.player.toggle() {
+                Some(true) => {}
+                Some(false) => self.say(crate::tr!("wx-paused")),
+                None => self.say(crate::tr!("wx-nothing-playing")),
+            },
+            Cmd::Next => self.player.next(),
+            Cmd::Previous => self.player.prev(),
+            Cmd::Seek(by) => self.player.seek_by(by),
+            Cmd::Volume(up) => {
+                let v = self.audio.volume() + if up { VOLUME_STEP } else { -VOLUME_STEP };
+                // Whole steps, so five down and five up come back to the same place.
+                let v = ((v / VOLUME_STEP).round() * VOLUME_STEP).clamp(0.0, 1.0);
+                self.audio.set_volume(v);
+                self.settings.volume = Some(v);
+                self.say(&crate::tr!("wx-volume", percent = (v * 100.0).round() as u32));
+            }
+            Cmd::NowPlaying => {
+                let text = self.playing_text().unwrap_or_else(|| crate::tr!("wx-nothing-playing").to_owned());
+                self.say(&text);
+            }
+            Cmd::ToggleAnnounce => {
+                self.settings.announce = !self.settings.announce;
+                self.settings.save(self.backend.data_dir());
+            }
+        }
+        self.take_notes();
+    }
+
+    fn say(&self, text: &str) {
+        let text = crate::ui::without_urls(text.to_owned());
+        self.announcer.set_label(&text);
+        announce_with_priority(self.announcer, &text, Priority::Medium);
+    }
+
+    fn take_notes(&mut self) {
+        let mut queue = false;
+        for note in std::mem::take(&mut self.player.notes) {
+            match note {
+                Note::Started(t) => {
+                    let song = song_by(&t);
+                    self.frame.set_title(&format!("{song} - {}", crate::tr!("wx-app-name")));
+                    if self.settings.announce {
+                        self.say(&song);
+                    }
+                }
+                Note::Say(text) => self.say(&text),
+                Note::Queue => queue = true,
+            }
+        }
+        if queue {
+            self.show_queue();
+        }
+    }
+
+    // What's shown
+
+    fn view(&self) -> &View {
+        self.pages[self.tab as usize].views.last().expect("a tab always has its own list")
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        self.pages[self.tab as usize].list.selected_index()
+    }
+
+    fn selected_row(&self) -> Option<&Row> {
+        self.view().rows.get(self.selected_index()?)
+    }
+
+    fn selected_track(&self) -> Option<Track> {
+        self.selected_row()?.track()
+    }
+
+    /// Shows a tab's newest page as its rows are now.
+    fn show(&mut self, tab: Tab, select: Select<u64>) {
+        let playing = self.player.index;
+        let page = &mut self.pages[tab as usize];
+        let Some(view) = page.views.last_mut() else { return };
+        // The queue's rows have keys of their own (`show_queue`).
+        if tab != Tab::Queue || view.keys.len() != view.rows.len() {
+            view.keys = rows::keys(view.id, &view.rows);
+        }
+        let label = |(i, row): (usize, &Row)| match row {
+            Row::Song { track, .. } if tab == Tab::Queue && playing == Some(i) => crate::tr!("wx-queue-playing", song = rows::song_label(track)),
+            row => row.label(),
+        };
+        let labels = view.keys.iter().copied().zip(view.rows.iter().enumerate().map(label)).collect();
+        page.list.set_name(&view.title);
+        page.list.update_labelled(labels, select);
+    }
+
+    /// Changes a tab's own list, showing it unless a page is open over it.
+    fn set_root(&mut self, tab: Tab, mut rows: Vec<Row>, select: Select<u64>) {
+        if rows.is_empty() {
+            rows.push(Row::Info(crate::tr!("wx-nothing-here").to_owned()));
+        }
+        let page = &mut self.pages[tab as usize];
+        page.views[0].rows = rows;
+        if page.views.len() == 1 {
+            self.show(tab, select);
+        }
+    }
+
+    fn show_queue(&mut self) {
+        let (rows, keys): (Vec<_>, Vec<_>) = self.player.queue.iter().map(|e| (Row::Song { track: e.track.clone(), run: true }, e.uid)).unzip();
+        if rows.is_empty() {
+            return;
+        }
+        self.pages[Tab::Queue as usize].views[0].keys = keys;
+        self.set_root(Tab::Queue, rows, Select::Keep);
+    }
+
+    fn push(&mut self, tab: Tab, title: String, mut rows: Vec<Row>, load: u64, artist: Option<ArtistPage>) {
+        if rows.is_empty() {
+            rows.push(Row::Info(crate::tr!("wx-nothing-here").to_owned()));
+        }
+        self.ids += 1;
+        let page = &mut self.pages[tab as usize];
+        let selected = page.list.selected();
+        if let Some(under) = page.views.last_mut() {
+            under.selected = selected;
+        }
+        page.views.push(View { id: self.ids, title, rows, keys: Vec::new(), selected: None, load, artist });
+        self.show(tab, Select::Start);
+    }
+
+    fn back(&mut self) {
+        let tab = self.tab;
+        // Something still opening here isn't wanted any more.
+        self.loads.retain(|_, l| l.tab() != Some(tab) || matches!(l, Load::Search(_)));
+        let page = &mut self.pages[tab as usize];
+        if page.views.len() < 2 {
+            return;
+        }
+        page.views.pop();
+        let select = page.views.last().and_then(|v| v.selected).map_or(Select::Start, Select::Key);
+        self.show(tab, select);
+        let title = self.view().title.clone();
+        self.say(&title);
+    }
+
+    // Loading
+
+    fn new_load(&mut self, load: Load) -> u64 {
+        // Opening something else in a tab gives up on what was opening there.
+        if let Some(tab) = load.tab() {
+            self.loads.retain(|_, l| l.tab() != Some(tab));
+        }
+        self.ids += 1;
+        self.loads.insert(self.ids, load);
+        self.ids
+    }
+
+    /// Whether `load` was still wanted, which it then isn't any more.
+    fn finish(&mut self, load: &Load) -> bool {
+        let before = self.loads.len();
+        self.loads.retain(|_, l| l != load);
+        self.loads.len() != before
+    }
+
+    /// Asks for what fills some tabs, once.
+    fn load(&mut self, source: Source) {
+        if source == Source::None || self.asked.contains(&source) {
+            return;
+        }
+        self.asked.push(source);
+        if !self.logged_in && matches!(source, Source::Library | Source::History) {
+            for tab in Tab::ALL.into_iter().filter(|t| t.source() == source) {
+                self.set_root(tab, vec![Row::SignIn], Select::Keep);
+            }
+            return;
+        }
+        let load = self.new_load(Load::Source(source));
+        let req = match source {
+            Source::Home => {
+                self.home_pages = 0;
+                Req::Home(None, self.home_videos)
+            }
+            Source::Explore => Req::Explore(Vec::new(), None),
+            Source::Library => Req::Library,
+            Source::History => Req::History,
+            Source::None => return,
+        };
+        self.backend.request_load(req, load);
+    }
+
+    fn refresh(&mut self) {
+        let source = self.tab.source();
+        if source == Source::None {
+            return;
+        }
+        self.asked.retain(|s| *s != source);
+        self.say(crate::tr!("wx-loading"));
+        self.load(source);
+    }
+
+    fn search(&mut self) {
+        let query = self.field.get_value().trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        // The results take the place of anything opened from the last ones.
+        self.pages[Tab::Search as usize].views.truncate(1);
+        self.results = None;
+        self.set_root(Tab::Search, vec![Row::Info(crate::tr!("wx-loading").to_owned())], Select::Start);
+        let load = self.new_load(Load::Search(query.clone()));
+        self.backend.request_load(Req::Search(query), load);
+    }
+
+    fn open_row(&mut self) {
+        let Some(at) = self.selected_index() else { return };
+        if self.tab == Tab::Queue {
+            return self.player.play_index(at);
+        }
+        let Some(row) = self.selected_row().cloned() else { return };
+        if let Some((target, title)) = row.opens() {
+            return self.open_target(target, title);
+        }
+        match row {
+            Row::Song { .. } | Row::Card(_) => {
+                if let Some((tracks, at)) = rows::run_from(&self.view().rows, at) {
+                    self.player.play(tracks, at);
+                }
+            }
+            Row::Mood { title, params } => {
+                self.say(&crate::tr!("wx-opening", title = title.as_str()));
+                let load = self.new_load(Load::Mood(self.tab, params.clone()));
+                self.backend.request_load(Req::Mood(params), load);
+            }
+            Row::More { section, token } => {
+                if let Some(r) = &self.results {
+                    self.say(crate::tr!("wx-loading"));
+                    self.backend.request(Req::SearchMore { query: r.query.clone(), scope: r.scope, section, token });
+                }
+            }
+            Row::SignIn => self.sign_in(),
+            Row::Retry if self.tab == Tab::Search => self.search(),
+            Row::Retry => self.refresh(),
+            Row::Heading(_) | Row::Info(_) => {}
+        }
+    }
+
+    fn open_target(&mut self, target: &Target, title: &str) {
+        self.say(&crate::tr!("wx-opening", title = title));
+        let tab = self.tab;
+        match target.clone() {
+            Target::Album(id) => {
+                let load = self.new_load(Load::Collection(tab));
+                self.backend.request_load(Req::Album { id, load }, load);
+            }
+            Target::Playlist(id) => {
+                let load = self.new_load(Load::Collection(tab));
+                self.backend.request_load(Req::Playlist { id, load, stream: true }, load);
+            }
+            Target::Artist(id) => {
+                let load = self.new_load(Load::Artist(tab, id.clone()));
+                self.backend.request_load(Req::Artist(id), load);
+            }
+            Target::Song(t) => self.player.play(vec![t], 0),
+        }
+    }
+
+    /// Plays the selected album or playlist from its first song; on a song, its list.
+    fn play_all(&mut self) {
+        let Some(row) = self.selected_row().cloned() else { return };
+        match row.opens() {
+            Some((target @ (Target::Album(_) | Target::Playlist(_)), title)) => {
+                self.say(&crate::tr!("wx-opening", title = title));
+                self.backend.request(Req::PlayCollection { target: target.clone() });
+            }
+            _ if self.tab == Tab::Queue => {}
+            _ => {
+                let run = self.selected_index().and_then(|at| rows::run_from(&self.view().rows, at));
+                if let Some((tracks, _)) = run {
+                    self.player.play(tracks, 0);
+                }
+            }
+        }
+    }
+
+    fn like(&self, t: Option<Track>) {
+        match t {
+            Some(_) if !self.logged_in => self.say(crate::tr!("wx-sign-in-row")),
+            // The like is the video's the song stands in for.
+            Some(t) => self.backend.request(Req::Like { video_id: t.stands_for.unwrap_or(t.id), like: true }),
+            None => self.say(crate::tr!("wx-nothing-playing")),
+        }
+    }
+
+    fn sign_in(&self) {
+        if self.signing_in.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.say(crate::tr!("wx-signing-in"));
+        let (backend, busy) = (self.backend.clone(), self.signing_in.clone());
+        crate::login::spawn(crate::login::Site::Google, self.backend.login_profile(), move |outcome| {
+            match outcome {
+                crate::login::Outcome::Cookie(c) => backend.request(Req::SetCookie(c)),
+                crate::login::Outcome::Cancelled => {}
+                crate::login::Outcome::Failed(e) => backend.report_error(crate::tr!("login-failed", error = e.as_str())),
+            }
+            busy.store(false, Ordering::Relaxed);
+        });
+    }
+
+    // What comes back
+
+    fn pump(&mut self) {
+        while let Ok(ev) = self.events.try_recv() {
+            self.player.on_audio(ev);
+        }
+        while let Ok(ev) = self.media.try_recv() {
+            self.on_media(&ev);
+        }
+        while let Ok(resp) = self.responses.try_recv() {
+            if let Some(resp) = self.player.on_resp(resp) {
+                self.on_resp(resp);
+            }
+        }
+        if crate::deeplink::take_show() {
+            self.frame.iconize(false);
+            self.frame.raise();
+        }
+        // Links go to the original; one handed over here only brings up the window.
+        drop(crate::deeplink::take());
+    }
+
+    fn on_media(&mut self, ev: &MediaControlEvent) {
+        let playing = self.player.playing();
+        match ev {
+            MediaControlEvent::Toggle => drop(self.player.toggle()),
+            MediaControlEvent::Play if !playing => drop(self.player.toggle()),
+            MediaControlEvent::Pause | MediaControlEvent::Stop if playing => drop(self.player.toggle()),
+            MediaControlEvent::Next => self.player.next(),
+            MediaControlEvent::Previous => self.player.prev(),
+            MediaControlEvent::SetPosition(at) => self.player.seek(at.0),
+            _ => {}
+        }
+    }
+
+    fn tick(&mut self) {
+        self.player.sync_media();
+        // Where NVDA+End reads it.
+        let status = self.playing_text().unwrap_or_else(|| crate::tr!("wx-nothing-playing").to_owned());
+        if status != self.status {
+            self.frame.set_status_text(&status, 0);
+            self.status = status;
+        }
+    }
+
+    fn playing_text(&self) -> Option<String> {
+        let song = song_by(self.player.current()?);
+        let time = |d: Duration| rows::time(d.as_secs());
+        let (position, length) = (time(self.player.position()), time(self.player.duration().unwrap_or_default()));
+        Some(if self.player.playing() || self.player.loading() {
+            crate::tr!("wx-playing-status", song = song, position = position, length = length)
+        } else {
+            crate::tr!("wx-paused-status", song = song, position = position, length = length)
+        })
+    }
+
+    fn on_resp(&mut self, resp: Resp) {
+        match resp {
+            Resp::Home(page) => {
+                self.finish(&Load::Source(Source::Home));
+                self.home = page.shelves;
+                self.on_home(page.continuation);
+            }
+            Resp::HomeMore(page) => {
+                self.home.extend(page.shelves);
+                self.on_home(page.continuation);
+            }
+            Resp::Explore(e) => {
+                self.finish(&Load::Source(Source::Explore));
+                self.set_root(Tab::Explore, rows::explore(&e), Select::Keep);
+                self.set_root(Tab::Moods, rows::moods(&e.moods), Select::Keep);
+            }
+            Resp::Library(l) => {
+                self.finish(&Load::Source(Source::Library));
+                for (tab, rows) in Tab::LIBRARY.into_iter().zip(rows::library(&l)) {
+                    self.set_root(tab, rows.unwrap_or_else(|| vec![Row::Retry]), Select::Keep);
+                }
+            }
+            Resp::History(tracks) => {
+                self.finish(&Load::Source(Source::History));
+                self.set_root(Tab::History, rows::tracks(&tracks), Select::Keep);
+            }
+            Resp::Search(results) => self.on_search(results),
+            Resp::SearchMore { query, scope: Scope::Everywhere, section, token, tracks, continuation } => {
+                self.on_search_more(&query, section, &token, tracks, continuation);
+            }
+            Resp::Collection { load, c, .. } => {
+                if let Some(Load::Collection(tab)) = self.loads.remove(&load) {
+                    let count = c.count.unwrap_or(0).max(c.tracks.len() as u64) as usize;
+                    self.push(tab, c.title.clone(), rows::tracks(&c.tracks), load, None);
+                    if tab == self.tab {
+                        self.say(&crate::tr!("wx-opened", title = c.title.as_str(), count = count));
+                    }
+                }
+            }
+            Resp::CollectionMore { load, tracks, .. } => {
+                for tab in Tab::ALL {
+                    let page = &mut self.pages[tab as usize];
+                    let top = page.views.len() - 1;
+                    if let Some(at) = page.views.iter().position(|v| v.load == load && v.load != 0) {
+                        page.views[at].rows.extend(rows::tracks(&tracks));
+                        if at == top {
+                            self.show(tab, Select::Keep);
+                        }
+                    }
+                }
+            }
+            Resp::Artist(a) => self.on_artist(a),
+            Resp::ArtistReleases { id, asked, shelf, page: found } => {
+                let mut changed = None;
+                for tab in Tab::ALL {
+                    let views = &mut self.pages[tab as usize].views;
+                    let top = views.len() - 1;
+                    for (i, view) in views.iter_mut().enumerate() {
+                        if let Some(a) = view.artist.as_mut().filter(|a| a.id == id && a.asked == asked)
+                            && let Some(shelf) = a.releases.get_mut(shelf)
+                        {
+                            shelf.finish(found.clone(), &Link { name: a.name.clone(), id: Some(id.clone()) });
+                            view.rows = rows::artist(a);
+                            if i == top {
+                                changed = Some(tab);
+                            }
+                        }
+                    }
+                }
+                if let Some(tab) = changed {
+                    self.show(tab, Select::Keep);
+                }
+            }
+            Resp::Mood(m) => {
+                if let Some(tab) = Tab::ALL.into_iter().find(|t| self.finish(&Load::Mood(*t, m.params.clone()))) {
+                    if tab == self.tab {
+                        self.say(&m.title);
+                    }
+                    self.push(tab, m.title, rows::shelves(&m.shelves), 0, None);
+                }
+            }
+            Resp::PlayQueue { tracks, .. } => self.player.play(tracks, 0),
+            Resp::Liked { like: true, .. } => self.say(crate::tr!("wx-liked")),
+            Resp::LoggedIn(on) => self.on_logged_in(on),
+            Resp::LoadFailed { load, failed } => {
+                if let Some(what) = self.loads.remove(&load) {
+                    self.on_load_failed(&what);
+                    self.on_resp(*failed);
+                }
+            }
+            Resp::Error(e) => self.say(&e),
+            Resp::Offline { .. } => self.say(crate::tr!("wx-offline")),
+            _ => {}
+        }
+    }
+
+    fn on_home(&mut self, continuation: Option<String>) {
+        let home = rows::home(&self.home, self.hl);
+        self.home_pages += 1;
+        log::debug!("home page {}: {:?}", self.home_pages, self.home.iter().map(|s| (&s.title, s.own, s.speed_dial)).collect::<Vec<_>>());
+        let more = continuation.filter(|_| self.home_pages < HOME_PAGES);
+        for (tab, mut rows) in Tab::HOME.into_iter().zip([home.for_you, home.mixes, home.suggestions]) {
+            // The page that has them may be still to come.
+            if rows.is_empty() && more.is_some() {
+                rows.push(Row::Info(crate::tr!("wx-loading").to_owned()));
+            }
+            // Quick picks and Listen again are an account's.
+            if rows.is_empty() && !self.logged_in {
+                rows.push(Row::SignIn);
+            }
+            self.set_root(tab, rows, Select::Keep);
+        }
+        if let Some(token) = more {
+            self.backend.request(Req::HomeMore(token, self.home_videos));
+        }
+    }
+
+    fn on_search(&mut self, results: SearchResults) {
+        if !self.finish(&Load::Search(results.query.clone())) {
+            return;
+        }
+        let rows = rows::search(&results);
+        let count = rows.iter().filter(|r| !matches!(r, Row::Heading(_) | Row::More { .. })).count();
+        let told = if count == 0 { crate::tr!("wx-no-results", query = results.query.as_str()) } else { crate::tr!("wx-found", count = count) };
+        self.results = Some(results);
+        let rows = if rows.is_empty() { vec![Row::Info(told.clone())] } else { rows };
+        self.set_root(Tab::Search, rows, Select::Start);
+        // From the field to what it found, unless the listener has gone elsewhere.
+        if self.tab == Tab::Search && self.field.has_focus() && count > 0 {
+            self.pages[Tab::Search as usize].list.set_focus();
+        }
+        self.say(&told);
+    }
+
+    fn on_search_more(&mut self, query: &str, section: SearchSection, token: &str, tracks: Vec<Track>, continuation: Option<String>) {
+        let Some(r) = self.results.as_mut().filter(|r| r.query == query) else { return };
+        let (list, more) = match section {
+            SearchSection::Songs => (&mut r.tracks, &mut r.tracks_more),
+            SearchSection::Videos => (&mut r.videos, &mut r.videos_more),
+            _ => return,
+        };
+        // Answered already.
+        if more.as_deref() != Some(token) {
+            return;
+        }
+        // The first new song takes the selection from the row that asked for them.
+        let first = list.len();
+        list.extend(tracks);
+        *more = continuation;
+        let id = list.get(first).map(|t| t.id.clone());
+        let rows = rows::search(r);
+        let to = id.and_then(|id| rows.iter().rposition(|row| matches!(row, Row::Song { track, .. } if track.id == id)));
+        let root = &self.pages[Tab::Search as usize].views[0];
+        let select = to.map_or(Select::Keep, |i| Select::Key(rows::keys(root.id, &rows)[i]));
+        self.set_root(Tab::Search, rows, select);
+    }
+
+    fn on_artist(&mut self, mut a: ArtistPage) {
+        let Some(tab) = Tab::ALL.into_iter().find(|t| self.finish(&Load::Artist(*t, a.id.clone()))) else { return };
+        for (shelf, releases) in a.releases.iter_mut().enumerate() {
+            if let Some(source) = releases.start() {
+                self.backend.request(Req::ArtistReleases { id: a.id.clone(), asked: a.asked, shelf, source });
+            }
+        }
+        if tab == self.tab {
+            self.say(&a.name);
+        }
+        self.push(tab, a.name.clone(), rows::artist(&a), 0, Some(a));
+    }
+
+    fn on_load_failed(&mut self, what: &Load) {
+        match what {
+            Load::Source(source) => {
+                self.asked.retain(|s| s != source);
+                for tab in Tab::ALL.into_iter().filter(|t| t.source() == *source) {
+                    // One loaded before keeps what it has.
+                    if matches!(self.pages[tab as usize].views[0].rows[..], [Row::Info(_)]) {
+                        self.set_root(tab, vec![Row::Retry], Select::Keep);
+                    }
+                }
+            }
+            Load::Search(_) => self.set_root(Tab::Search, vec![Row::Retry], Select::Start),
+            _ => {}
+        }
+    }
+
+    /// Everything shown was the last account's.
+    fn on_logged_in(&mut self, on: bool) {
+        self.logged_in = on;
+        self.say(if on { crate::tr!("wx-signed-in") } else { crate::tr!("wx-signed-out") });
+        self.asked.clear();
+        self.loads.clear();
+        for tab in Tab::ALL.into_iter().filter(|t| t.source() != Source::None) {
+            self.pages[tab as usize].views.truncate(1);
+            self.set_root(tab, vec![Row::Info(crate::tr!("wx-loading").to_owned())], Select::Start);
+        }
+        self.load(Source::Home);
+        self.load(self.tab.source());
+    }
+}
+
+fn song_by(t: &Track) -> String {
+    let artist = t.artist_line();
+    if artist.is_empty() { t.title.clone() } else { crate::tr!("wx-song-by", title = t.title.as_str(), artist = artist) }
+}

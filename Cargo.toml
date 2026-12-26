@@ -100,6 +100,14 @@ uuid = { version = "1.27", features = ["v4"] }
 # downloads (sing/install.rs). Nothing of it is linked into the app.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 
+# The accessible UI (wx/), built only with `--features wx-ui`: native controls, lists
+# that stay quiet when their rows change, and spoken messages.
+wxdragon = { version = "0.9.25", default-features = false, optional = true }
+quiet-list = { version = "0.1.2", optional = true }
+live-region = { version = "0.3.3", optional = true }
+# The original interface's settings file, as eframe writes it.
+ron = { version = "0.12.2", optional = true }
+
 [target.'cfg(windows)'.dependencies]
 # Sing on the GPU through DirectML.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["directml"] }
@@ -193,3 +201,7 @@ winresource = "0.1.31"
 epaint = { path = "vendor/epaint" }
 souvlaki = { path = "vendor/souvlaki" }
 winit = { path = "vendor/winit" }
+
+[features]
+# The accessible UI in place of the original one. See src/wx/mod.rs.
+wx-ui = ["dep:wxdragon", "dep:quiet-list", "dep:live-region", "dep:ron"]
