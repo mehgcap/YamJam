@@ -79,7 +79,7 @@ fn alone(language: Option<&str>) -> bool {
         crate::i18n::init(language);
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
-            .set_title(crate::tr!("wx-app-name"))
+            .set_title(format!("{} - {}", crate::tr!("wx-title-other-running"), crate::tr!("wx-app-name")))
             .set_description(crate::tr!("wx-other-running"))
             .set_buttons(rfd::MessageButtons::Ok)
             .show();

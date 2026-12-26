@@ -327,7 +327,8 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
 
     let window = WindowBuilder::new()
-        .with_title(site.title())
+        // The accessible interface's windows all end in its name.
+        .with_title(if cfg!(feature = "wx-ui") { format!("{} - {}", site.title(), crate::tr!("wx-app-name")) } else { site.title().to_owned() })
         .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0))
         .build(&event_loop)?;
     // macOS hands ⌘V, ⌘C, ⌘X, ⌘A and ⌘Z to a web view only through the app's Edit

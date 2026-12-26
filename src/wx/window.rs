@@ -271,6 +271,8 @@ struct App {
     hl: &'static str,
     results: Option<SearchResults>,
     status: String,
+    /// The window's title.
+    title: String,
 }
 
 /// Builds the window and starts loading.
@@ -334,7 +336,7 @@ pub fn open(core: Core, original: &Original, settings: Settings) {
     let mut app = App {
         backend, audio, responses, events, media, player, settings, frame, announcer, notebook, field, pages,
         tab: Tab::ForYou, logged_in, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
-        home: Vec::new(), home_pages: 0, home_videos: original.on("home_videos", false), hl, results: None, status: String::new(),
+        home: Vec::new(), home_pages: 0, home_videos: original.on("home_videos", false), hl, results: None, status: String::new(), title: String::new(),
     };
     for tab in Tab::ALL {
         app.show(tab, Select::Start);
@@ -611,6 +613,26 @@ impl App {
             }
         }
         self.take_notes();
+        self.show_title();
+    }
+
+    /// The window is called what it shows, then the app: where a screen reader's title
+    /// command says which tab this is, and what's open in it.
+    fn show_title(&mut self) {
+        let page = &self.pages[self.tab as usize];
+        let tab = match &self.results {
+            Some(r) if self.tab == Tab::Search => crate::tr!("wx-title-search", query = r.query.as_str()),
+            _ => self.tab.title().to_owned(),
+        };
+        let mut parts = vec![tab, crate::tr!("wx-app-name").to_owned()];
+        if page.views.len() > 1 {
+            parts.insert(0, self.view().title.clone());
+        }
+        let title = parts.join(" - ");
+        if title != self.title {
+            self.frame.set_title(&title);
+            self.title = title;
+        }
     }
 
     fn say(&self, text: &str) {
@@ -625,7 +647,6 @@ impl App {
             match note {
                 Note::Started(t) => {
                     let song = song_by(&t);
-                    self.frame.set_title(&format!("{song} - {}", crate::tr!("wx-app-name")));
                     if self.settings.announce {
                         self.say(&song);
                     }

@@ -1,5 +1,7 @@
 # The accessible interface (src/wx).
 wx-app-name = Aeri Accessible
+wx-title-search = Search results for { $query }
+wx-title-other-running = Close the original first
 wx-other-running = The original Aeri is running with the same account. Two copies running together can sign you out of Google, so close it first, from its tray icon too, and then open Aeri Accessible again.
 
 # Tabs
