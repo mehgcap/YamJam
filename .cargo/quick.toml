@@ -1,0 +1,11 @@
+# For trying changes out: a rebuild takes seconds, not minutes, and the program is a
+# little larger. Into target/quick/release:
+#   cargo build --release --locked --features wx-ui --config .cargo/quick.toml
+# Not a profile of its own: wxdragon-sys only builds into a folder called debug or release.
+[build]
+target-dir = "target/quick"
+
+[profile.release]
+lto = "off"
+codegen-units = 16
+incremental = true
