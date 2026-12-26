@@ -165,13 +165,15 @@ enum Cmd {
     ToggleAnnounce,
     Shuffle,
     Repeat,
+    /// Asked about first (see `sure_to_sign_out`).
+    SignOut,
 }
 
 const FIRST_ID: Id = ID_HIGHEST + 100;
 const FIRST_TAB_ID: Id = FIRST_ID + 100;
 
 /// The commands with a menu item, whose place here is their id's.
-const MENU: [Cmd; 23] = [
+const MENU: [Cmd; 24] = [
     Cmd::SignIn,
     Cmd::Refresh,
     Cmd::PlayPause,
@@ -195,6 +197,7 @@ const MENU: [Cmd; 23] = [
     Cmd::Find,
     Cmd::Shuffle,
     Cmd::Repeat,
+    Cmd::SignOut,
 ];
 
 fn id_of(cmd: Cmd) -> Id {
@@ -263,6 +266,10 @@ struct App {
     pages: Vec<Page>,
     tab: Tab,
     logged_in: bool,
+    /// The account's name, once it's known.
+    account: Option<String>,
+    /// The account was just signed in to: its name is said when it comes.
+    name_account: bool,
     signing_in: Arc<AtomicBool>,
     /// Told apart by number, for what fails or comes late.
     loads: HashMap<u64, Load>,
@@ -340,15 +347,17 @@ pub fn open(core: Core, original: &Original, settings: Settings) {
     let ids = Tab::ALL.len() as u64;
     let mut app = App {
         backend, audio, responses, events, media, player, settings, frame, announcer, notebook, field, pages,
-        tab: Tab::ForYou, logged_in, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
+        tab: Tab::ForYou, logged_in, account: None, name_account: false, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
         home: Vec::new(), home_pages: 0, home_videos: original.on("home_videos", false), hl, results: None, status: String::new(), title: String::new(),
     };
     for tab in Tab::ALL {
         app.show(tab, Select::Start);
     }
     app.load(Source::Home);
+    app.show_account();
     if logged_in {
         app.backend.warm_signed_in();
+        app.backend.request(Req::Account);
     }
     let shell = Rc::new(Shell { app: RefCell::new(app), inbox: RefCell::default() });
     SHELL.with(|s| *s.borrow_mut() = Some(shell));
@@ -363,7 +372,10 @@ pub fn open(core: Core, original: &Original, settings: Settings) {
         if e.get_id() == ID_EXIT {
             frame.close(false);
         } else if let Some(cmd) = cmd_of(e.get_id()) {
-            send(cmd);
+            // Asked outside of any command, for songs to go on meanwhile.
+            if cmd != Cmd::SignOut || sure_to_sign_out(&frame) {
+                send(cmd);
+            }
         } else {
             e.skip(true);
         }
@@ -460,6 +472,15 @@ fn row_commands(row: &Row, queue: bool) -> Vec<(Cmd, &'static str)> {
         }
     }
     out
+}
+
+fn sure_to_sign_out(frame: &Frame) -> bool {
+    let title = format!("{} - {}", crate::tr!("wx-title-sign-out"), crate::tr!("wx-app-name"));
+    let dialog = MessageDialog::builder(frame, crate::tr!("wx-sign-out-body"), &title)
+        .with_style(MessageDialogStyle::OK | MessageDialogStyle::Cancel | MessageDialogStyle::CancelDefault | MessageDialogStyle::IconQuestion)
+        .build();
+    dialog.set_ok_cancel_labels(crate::tr!("wx-sign-out"), crate::tr!("wx-cancel"));
+    dialog.show_modal() == ID_OK
 }
 
 /// Says what repeats now; the command goes to the next.
@@ -609,6 +630,7 @@ impl App {
             }
             Cmd::Refresh => self.refresh(),
             Cmd::SignIn => self.sign_in(),
+            Cmd::SignOut => self.backend.request(Req::Logout),
             Cmd::PlayPause => match self.player.toggle() {
                 Some(true) => {}
                 Some(false) => self.say(crate::tr!("wx-paused")),
@@ -940,6 +962,27 @@ impl App {
         }
     }
 
+    /// The File menu's sign-in commands go by who is signed in.
+    fn show_account(&self) {
+        let Some(bar) = self.frame.get_menu_bar() else { return };
+        if let Some(item) = bar.find_item(id_of(Cmd::SignIn)) {
+            item.set_label(if self.logged_in { crate::tr!("wx-switch-account") } else { crate::tr!("wx-sign-in") });
+        }
+        let Some(file) = bar.get_menu(0) else { return };
+        let id = id_of(Cmd::SignOut);
+        if file.find_item(id).is_some() {
+            file.delete(id);
+        }
+        if self.logged_in {
+            let label = match &self.account {
+                // A menu takes a lone & for the letter to press.
+                Some(name) => crate::tr!("wx-sign-out-of", name = name.replace('&', "&&")),
+                None => crate::tr!("wx-sign-out-menu").to_owned(),
+            };
+            file.insert(1, id, &label, "", ItemKind::Normal);
+        }
+    }
+
     fn sign_in(&self) {
         if self.signing_in.swap(true, Ordering::Relaxed) {
             return;
@@ -1096,6 +1139,13 @@ impl App {
             Resp::PlayQueue { tracks, .. } => self.player.play_all(tracks),
             Resp::Liked { like: true, .. } => self.say(crate::tr!("wx-liked")),
             Resp::LoggedIn(on) => self.on_logged_in(on),
+            Resp::Account { name, .. } => {
+                if std::mem::take(&mut self.name_account) && let Some(name) = &name {
+                    self.say(&crate::tr!("wx-account", name = name.as_str()));
+                }
+                self.account = name;
+                self.show_account();
+            }
             Resp::LoadFailed { load, failed } => {
                 if let Some(what) = self.loads.remove(&load) {
                     self.on_load_failed(&what);
@@ -1201,6 +1251,12 @@ impl App {
     /// Everything shown was the last account's.
     fn on_logged_in(&mut self, on: bool) {
         self.logged_in = on;
+        self.account = None;
+        self.name_account = on;
+        if on {
+            self.backend.request(Req::Account);
+        }
+        self.show_account();
         self.say(if on { crate::tr!("wx-signed-in") } else { crate::tr!("wx-signed-out") });
         self.asked.clear();
         self.loads.clear();
