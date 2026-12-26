@@ -1,6 +1,8 @@
 //! What plays, and what plays after it: the queue, the songs YouTube Music adds to its end,
 //! and starting over when a song breaks off.
 
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -25,7 +27,8 @@ pub enum Note {
 }
 
 /// How a song came to be in the queue.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum Origin {
     /// With the list it was played from.
     #[default]
@@ -57,7 +60,7 @@ impl Repeat {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     /// Its own, as a song can be queued twice. Later in its list is higher, which is the
     /// order to go back to from shuffle.
@@ -153,6 +156,43 @@ fn unshuffled(queue: Vec<Entry>, index: usize) -> (Vec<Entry>, usize) {
     (before, at)
 }
 
+/// The queue as it's kept between runs: the songs themselves, as the list they came from
+/// may change or go.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Saved<'a> {
+    queue: Cow<'a, [Entry]>,
+    index: usize,
+    position_ms: u64,
+    #[serde(default)]
+    station: bool,
+}
+
+impl Saved<'_> {
+    fn file(dir: &Path) -> PathBuf {
+        dir.join("accessible_queue.json")
+    }
+
+    /// The last run's, if there is one and it makes sense.
+    pub fn load(dir: &Path) -> Option<Self> {
+        let bytes = std::fs::read(Self::file(dir)).ok()?;
+        match serde_json::from_slice::<Self>(&bytes) {
+            Ok(saved) => Some(saved).filter(|s| s.index < s.queue.len()),
+            Err(e) => {
+                log::warn!("last queue not read: {e}");
+                None
+            }
+        }
+    }
+
+    pub fn save(&self, dir: &Path) {
+        // In one go: a queue half written would be lost.
+        let saved = serde_json::to_vec(self).map_err(std::io::Error::from).and_then(|b| crate::cache::write_atomic(&Self::file(dir), &b));
+        if let Err(e) = saved {
+            log::warn!("queue not saved: {e}");
+        }
+    }
+}
+
 pub struct Player {
     backend: Backend,
     audio: AudioHandle,
@@ -165,6 +205,8 @@ pub struct Player {
     generation: u64,
     /// The song asked for hasn't started yet.
     loading: bool,
+    /// Where it was asked to start.
+    from: Duration,
     /// Nothing is loaded: Play starts the current song from here.
     resume_at: Option<Duration>,
     /// The queue ran out, and plays on should more songs come.
@@ -188,10 +230,30 @@ impl Player {
     pub fn new(backend: Backend, audio: AudioHandle, media: Option<Media>, autoplay: bool, play_songs: bool) -> Self {
         Self {
             backend, audio, media, autoplay, play_songs,
-            queue: Vec::new(), index: None, playing_as: None, uids: 0, generation: 0, loading: false, resume_at: None, ended: false,
+            queue: Vec::new(), index: None, playing_as: None, uids: 0, generation: 0, loading: false, from: Duration::ZERO, resume_at: None, ended: false,
             recoveries: 0, skips: 0, radio_asks: 0, radio_pending: None, notes: Vec::new(),
             shuffle: false, repeat: Repeat::Off, station: false, again: false,
         }
+    }
+
+    /// What to keep for the next run, once something is queued.
+    pub fn saved(&self) -> Option<Saved<'_>> {
+        // A song that hasn't started leaves the last one's position showing.
+        let at = self.resume_at.unwrap_or_else(|| if self.loading { self.from } else { self.position() });
+        Some(Saved { queue: Cow::Borrowed(&self.queue), index: self.index?, position_ms: at.as_millis() as u64, station: self.station })
+    }
+
+    /// The last run's queue, paused where it was: nothing is asked for until Play.
+    pub fn restore(&mut self, saved: Saved<'_>) {
+        self.queue = saved.queue.into_owned();
+        self.uids = self.queue.iter().map(|e| e.uid).max().unwrap_or(0);
+        self.index = Some(saved.index);
+        self.station = saved.station;
+        let Some(track) = self.current().cloned() else { return };
+        self.audio.status.duration_ms.store(track.duration.map_or(0, |d| u64::from(d) * 1000), Ordering::Relaxed);
+        self.hold(Duration::from_millis(saved.position_ms));
+        self.show_in_media(&track);
+        self.notes.push(Note::Queue);
     }
 
     pub fn current(&self) -> Option<&Track> {
@@ -342,6 +404,7 @@ impl Player {
         let Some(track) = self.current().cloned() else { return };
         self.generation += 1;
         self.loading = true;
+        self.from = at;
         self.resume_at = None;
         self.ended = false;
         self.playing_as = None;
@@ -560,13 +623,14 @@ impl Player {
     }
 
     fn on_play_error(&mut self, msg: &str) {
-        self.hold(Duration::ZERO);
+        // Where it was to start, for Play to try again from there.
+        self.hold(self.from);
         let title = self.current().map(|t| t.title.clone()).unwrap_or_default();
         let has_next = self.following().is_some_and(|i| self.index != Some(i));
         // The account or the connection is what's wrong: the next song would fail too.
         let blocked = {
             let m = msg.to_ascii_lowercase();
-            m.contains("premium") || m.contains("sign in") || msg == crate::tr!("backend-connection-refused") || msg == crate::tr!("backend-connection-refused-signed-out")
+            m.contains("premium") || m.contains("sign in") || msg == crate::tr!("backend-unreachable") || msg == crate::tr!("backend-connection-refused") || msg == crate::tr!("backend-connection-refused-signed-out")
         };
         if has_next && !blocked && self.skips < MAX_SKIPS {
             self.skips += 1;
@@ -646,6 +710,26 @@ mod tests {
         assert_eq!((ids(&q), at), (vec!["1", "2", "3", "x", "4", "y", "z", "r"], 3));
         let (q, at) = unshuffled(numbered(&[("x", 9, Added), ("2", 2, List), ("1", 1, List)]), 0);
         assert_eq!((ids(&q), at), (vec!["x", "1", "2"], 0));
+    }
+
+    #[test]
+    fn a_saved_queue_comes_back_as_it_was() {
+        use Origin::{Added, List, Radio};
+        let dir = std::env::temp_dir().join(format!("aeri-saved-queue-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(Saved::load(&dir).is_none());
+        let queue = numbered(&[("b", 2, List), ("x", 9, Added), ("a", 1, List), ("r", 10, Radio)]);
+        Saved { queue: Cow::Borrowed(&queue), index: 1, position_ms: 61_500, station: true }.save(&dir);
+        let back = Saved::load(&dir).unwrap();
+        let kept: Vec<_> = back.queue.iter().map(|e| (e.track.id.as_str(), e.uid, e.origin)).collect();
+        assert_eq!(kept, [("b", 2, List), ("x", 9, Added), ("a", 1, List), ("r", 10, Radio)]);
+        assert_eq!((back.index, back.position_ms, back.station), (1, 61_500, true));
+        // A place that isn't in the queue, or a file that isn't one: start without.
+        Saved { queue: Cow::Borrowed(&queue), index: 4, position_ms: 0, station: false }.save(&dir);
+        assert!(Saved::load(&dir).is_none());
+        std::fs::write(Saved::file(&dir), "{").unwrap();
+        assert!(Saved::load(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

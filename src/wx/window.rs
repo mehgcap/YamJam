@@ -18,7 +18,7 @@ use wxdragon::menus::menu::MenuBuilder;
 use wxdragon::prelude::*;
 
 use super::lyrics::{self, Sheet};
-use super::player::{Note, Player, Repeat};
+use super::player::{Note, Player, Repeat, Saved};
 use super::rows::{self, Row};
 use super::{Core, Original, Settings, wake};
 use crate::audio::AudioEvent;
@@ -262,6 +262,8 @@ struct App {
     events: crossbeam_channel::Receiver<AudioEvent>,
     media: crossbeam_channel::Receiver<MediaControlEvent>,
     player: Player,
+    /// The queue has changed since it was saved.
+    unsaved: bool,
     settings: Settings,
     /// The original's lyrics settings: which source goes first, and their timing.
     lyric_prefs: crate::ui::LyricPrefs,
@@ -359,12 +361,17 @@ pub fn open(core: Core, original: &Original, settings: Settings) {
     let hl = crate::locale::Locale::from_codes(original.get("content_language"), None).hl;
     let ids = Tab::ALL.len() as u64;
     let mut app = App {
-        backend, audio, responses, events, media, player, settings, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
+        backend, audio, responses, events, media, player, unsaved: false, settings, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
         tab: Tab::ForYou, logged_in, account: None, name_account: false, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
         home: Vec::new(), home_pages: 0, home_videos: original.on("home_videos", false), hl, results: None, status: String::new(), title: String::new(),
     };
     for tab in Tab::ALL {
         app.show(tab, Select::Start);
+    }
+    if let Some(saved) = Saved::load(app.backend.data_dir()) {
+        app.player.restore(saved);
+        app.take_notes();
+        app.unsaved = false;
     }
     app.load(Source::Home);
     app.show_account();
@@ -406,6 +413,7 @@ pub fn open(core: Core, original: &Original, settings: Settings) {
         });
         let shell = SHELL.with(|s| s.borrow_mut().take());
         if let Some(app) = shell.as_ref().and_then(|s| s.app.try_borrow().ok()) {
+            app.save_queue();
             app.audio.send(crate::audio::AudioCmd::Stop);
             app.settings.save(app.backend.data_dir());
         }
@@ -758,6 +766,7 @@ impl App {
             }
         }
         if queue {
+            self.unsaved = true;
             self.show_queue();
         }
     }
@@ -1104,7 +1113,18 @@ impl App {
         }
     }
 
+    fn save_queue(&self) {
+        if let Some(saved) = self.player.saved() {
+            saved.save(self.backend.data_dir());
+        }
+    }
+
     fn tick(&mut self) {
+        // Closing saves it too, with how far into the song it is; this is for when the app
+        // doesn't get to.
+        if std::mem::take(&mut self.unsaved) {
+            self.save_queue();
+        }
         self.player.sync_media();
         // Where NVDA+End reads it.
         let status = self.playing_text().unwrap_or_else(|| crate::tr!("wx-nothing-playing").to_owned());
