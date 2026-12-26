@@ -38,6 +38,7 @@ wx-previous = Pre&vious song
 wx-volume-up = Volume &up
 wx-volume-down = Volume &down
 wx-now-playing = &What's playing
+wx-show-lyrics = L&yrics for current song…
 wx-like-playing = &Like current song
 wx-shuffle = &Shuffle
 wx-repeat-off = &Repeat: off
@@ -55,6 +56,14 @@ wx-go-artist = Go to a&rtist
 wx-go-album = Go to al&bum
 wx-back = &Back
 wx-search = &Search
+
+# Lyrics
+wx-title-lyrics = Lyrics for { $song }
+wx-lyrics = Lyrics
+wx-lyrics-jump = &Jump to current line
+wx-dismiss = &Dismiss
+wx-lyrics-not-playing = That song isn't playing any more
+wx-lyrics-failed = No lyrics found, but some lyrics services didn't answer. Try again later.
 
 # Lists
 wx-search-field = Search for:

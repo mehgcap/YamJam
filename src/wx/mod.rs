@@ -6,6 +6,7 @@
 //! (see `alone`). It reads the original's settings (`app.ron`) and never writes them: its
 //! own are in `accessible.json`.
 
+mod lyrics;
 mod player;
 mod rows;
 mod window;

@@ -17,11 +17,13 @@ use wxdragon::id::ID_EXIT;
 use wxdragon::menus::menu::MenuBuilder;
 use wxdragon::prelude::*;
 
+use super::lyrics::{self, Sheet};
 use super::player::{Note, Player, Repeat};
 use super::rows::{self, Row};
 use super::{Core, Original, Settings, wake};
 use crate::audio::AudioEvent;
 use crate::backend::{ArtistPage, Backend, Req, Resp, SearchResults, SearchSection};
+use crate::lyrics::{LyricsSet, Sync};
 use crate::model::{Link, Shelf, Target, Track};
 use crate::ytm::Scope;
 
@@ -165,6 +167,7 @@ enum Cmd {
     ToggleAnnounce,
     Shuffle,
     Repeat,
+    Lyrics,
     /// Asked about first (see `sure_to_sign_out`).
     SignOut,
 }
@@ -173,7 +176,7 @@ const FIRST_ID: Id = ID_HIGHEST + 100;
 const FIRST_TAB_ID: Id = FIRST_ID + 100;
 
 /// The commands with a menu item, whose place here is their id's.
-const MENU: [Cmd; 24] = [
+const MENU: [Cmd; 25] = [
     Cmd::SignIn,
     Cmd::Refresh,
     Cmd::PlayPause,
@@ -198,6 +201,7 @@ const MENU: [Cmd; 24] = [
     Cmd::Shuffle,
     Cmd::Repeat,
     Cmd::SignOut,
+    Cmd::Lyrics,
 ];
 
 fn id_of(cmd: Cmd) -> Id {
@@ -259,6 +263,12 @@ struct App {
     media: crossbeam_channel::Receiver<MediaControlEvent>,
     player: Player,
     settings: Settings,
+    /// The original's lyrics settings: which source goes first, and their timing.
+    lyric_prefs: crate::ui::LyricPrefs,
+    /// The song whose lyrics are on their way.
+    lyrics_for: Option<Track>,
+    /// Lyrics for `show_lyrics` to show.
+    sheet: Option<Sheet>,
     frame: Frame,
     announcer: StaticText,
     notebook: Notebook,
@@ -341,12 +351,15 @@ pub fn open(core: Core, original: &Original, settings: Settings) {
     let mut player = Player::new(backend.clone(), audio.clone(), Some(controls), original.on("autoplay", true), original.on("play_songs", true));
     (player.shuffle, player.repeat) = (settings.shuffle, settings.repeat);
 
+    let lyric_prefs = crate::ui::LyricPrefs::load(&|key| original.get(key).map(str::to_owned));
+    crate::lyrics::set_netease_enabled(lyric_prefs.order.iter().any(|(p, on)| p.is_netease() && *on));
+
     let logged_in = backend.is_logged_in();
     log::info!("signed in: {logged_in}");
     let hl = crate::locale::Locale::from_codes(original.get("content_language"), None).hl;
     let ids = Tab::ALL.len() as u64;
     let mut app = App {
-        backend, audio, responses, events, media, player, settings, frame, announcer, notebook, field, pages,
+        backend, audio, responses, events, media, player, settings, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
         tab: Tab::ForYou, logged_in, account: None, name_account: false, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
         home: Vec::new(), home_pages: 0, home_videos: original.on("home_videos", false), hl, results: None, status: String::new(), title: String::new(),
     };
@@ -474,6 +487,18 @@ fn row_commands(row: &Row, queue: bool) -> Vec<(Cmd, &'static str)> {
     out
 }
 
+/// Shows the lyrics that came. Outside of any command, as the context menu is.
+fn show_lyrics() {
+    let Some(shell) = SHELL.with(|s| s.borrow().clone()) else { return };
+    let (frame, sheet) = {
+        let Ok(mut app) = shell.app.try_borrow_mut() else { return };
+        let Some(sheet) = app.sheet.take() else { return };
+        (app.frame, sheet)
+    };
+    let title = format!("{} - {}", crate::tr!("wx-title-lyrics", song = song_by(&sheet.song)), crate::tr!("wx-app-name"));
+    lyrics::show(&frame, sheet, &title, move |sheet| shell.app.try_borrow().ok()?.lyrics_time(sheet));
+}
+
 fn sure_to_sign_out(frame: &Frame) -> bool {
     let title = format!("{} - {}", crate::tr!("wx-title-sign-out"), crate::tr!("wx-app-name"));
     let dialog = MessageDialog::builder(frame, crate::tr!("wx-sign-out-body"), &title)
@@ -511,6 +536,7 @@ fn menu_bar(settings: &Settings) -> MenuBar {
         (Cmd::Volume(true), crate::tr!("wx-volume-up"), "Ctrl+Up"),
         (Cmd::Volume(false), crate::tr!("wx-volume-down"), "Ctrl+Down"),
         (Cmd::NowPlaying, crate::tr!("wx-now-playing"), "Ctrl+I"),
+        (Cmd::Lyrics, crate::tr!("wx-show-lyrics"), "Ctrl+Y"),
         (Cmd::LikePlaying, crate::tr!("wx-like-playing"), "Ctrl+L"),
     ] {
         playback = item(playback, cmd, label, keys);
@@ -651,6 +677,7 @@ impl App {
                 let text = self.playing_text().unwrap_or_else(|| crate::tr!("wx-nothing-playing").to_owned());
                 self.say(&text);
             }
+            Cmd::Lyrics => self.ask_lyrics(),
             Cmd::Shuffle => {
                 self.player.toggle_shuffle();
                 let on = self.player.shuffle;
@@ -962,6 +989,36 @@ impl App {
         }
     }
 
+    fn ask_lyrics(&mut self) {
+        let Some(track) = self.player.heard().cloned() else { return self.say(crate::tr!("wx-nothing-playing")) };
+        self.say(crate::tr!("player-loading-lyrics"));
+        self.lyrics_for = Some(track.clone());
+        // Nothing here edits lyrics, so there's no edit to tell answers apart by.
+        self.backend.request(Req::Lyrics { track, edit: 0 });
+    }
+
+    fn on_lyrics(&mut self, id: &str, set: &LyricsSet, custom: bool) {
+        let Some(song) = self.lyrics_for.take_if(|t| t.id == id) else { return };
+        let chosen = self.lyric_prefs.choose(id, set).and_then(|p| set.get(p)).or_else(|| set.sources.first().filter(|_| custom));
+        let Some(found) = chosen else {
+            return self.say(if set.incomplete { crate::tr!("wx-lyrics-failed") } else { crate::tr!("player-no-lyrics") });
+        };
+        log::info!("lyrics: showing {} of {}", found.provider.key(), set.sources.len());
+        let offset = self.lyric_prefs.offset(id, found.provider, found.sync == Sync::Word);
+        self.sheet = Some(Sheet::new(song, found, offset));
+        wxdragon::call_after(Box::new(show_lyrics));
+        wxdragon::wake_up_idle();
+    }
+
+    /// Where `sheet`'s song is by its lyrics' clock, in milliseconds, if it's still the one
+    /// playing: as heard, which is a little after the player hands it over.
+    fn lyrics_time(&self, sheet: &Sheet) -> Option<i32> {
+        self.player.heard().filter(|t| t.id == sheet.song.id)?;
+        let status = &self.audio.status;
+        let at = status.position_smooth().as_secs_f64() - status.lyric_latency().as_secs_f64() - sheet.offset;
+        Some((at * 1000.0) as i32)
+    }
+
     /// The File menu's sign-in commands go by who is signed in.
     fn show_account(&self) {
         let Some(bar) = self.frame.get_menu_bar() else { return };
@@ -1146,6 +1203,7 @@ impl App {
                 self.account = name;
                 self.show_account();
             }
+            Resp::Lyrics { video_id, lyrics, custom, .. } => self.on_lyrics(&video_id, &lyrics, custom),
             Resp::LoadFailed { load, failed } => {
                 if let Some(what) = self.loads.remove(&load) {
                     self.on_load_failed(&what);

@@ -159,6 +159,8 @@ pub struct Player {
     media: Option<Media>,
     pub queue: Vec<Entry>,
     pub index: Option<usize>,
+    /// The song that plays in place of the current one, a music video.
+    playing_as: Option<Track>,
     uids: u64,
     generation: u64,
     /// The song asked for hasn't started yet.
@@ -186,7 +188,7 @@ impl Player {
     pub fn new(backend: Backend, audio: AudioHandle, media: Option<Media>, autoplay: bool, play_songs: bool) -> Self {
         Self {
             backend, audio, media, autoplay, play_songs,
-            queue: Vec::new(), index: None, uids: 0, generation: 0, loading: false, resume_at: None, ended: false,
+            queue: Vec::new(), index: None, playing_as: None, uids: 0, generation: 0, loading: false, resume_at: None, ended: false,
             recoveries: 0, skips: 0, radio_asks: 0, radio_pending: None, notes: Vec::new(),
             shuffle: false, repeat: Repeat::Off, station: false, again: false,
         }
@@ -194,6 +196,11 @@ impl Player {
 
     pub fn current(&self) -> Option<&Track> {
         self.queue.get(self.index?).map(|e| &e.track)
+    }
+
+    /// What's heard, which times and lyrics go by.
+    pub fn heard(&self) -> Option<&Track> {
+        self.playing_as.as_ref().or(self.current())
     }
 
     pub fn playing(&self) -> bool {
@@ -337,6 +344,7 @@ impl Player {
         self.loading = true;
         self.resume_at = None;
         self.ended = false;
+        self.playing_as = None;
         let status = &self.audio.status;
         status.wanted_gen.store(self.generation, Ordering::Relaxed);
         status.duration_ms.store(track.duration.map_or(0, |d| u64::from(d) * 1000), Ordering::Relaxed);
@@ -511,6 +519,11 @@ impl Player {
             Resp::PlayError { generation, msg, .. } => {
                 if generation == self.generation {
                     self.on_play_error(&msg);
+                }
+            }
+            Resp::PlayingAs { generation, song, .. } => {
+                if generation == self.generation {
+                    self.playing_as = song;
                 }
             }
             Resp::Radio { tracks, smart: false, ask, .. } => {

@@ -87,6 +87,8 @@ use crate::theme;
 use crate::ytm::Scope;
 use lists::{LIBRARY_SONGS, LIKED_MUSIC, Lists};
 use queue::Queue;
+#[cfg(feature = "wx-ui")]
+pub use lyric_prefs::Prefs as LyricPrefs;
 pub use shuffle::shuffle;
 use shuffle::shuffle_to_play;
 use dev::{dev_screenshot, dev_var};
