@@ -45,8 +45,12 @@ wx-repeat-off = &Repeat: off
 wx-repeat-all = &Repeat: all songs
 wx-repeat-one = &Repeat: current song
 wx-announce = &Announce songs as they start
-wx-open = &Open or play
-wx-play-all = Play &all of it
+wx-play-or-open = Play or &open
+wx-open-list = Open son&g list, or play whole list
+wx-play = &Play
+wx-open = &Open
+wx-open-songs = Open son&g list
+wx-play-list = Play &whole list
 wx-play-next = Play &next
 wx-add-queue = Add to &queue
 wx-remove-queue = Re&move from queue
@@ -100,6 +104,8 @@ wx-queue-playing = Playing: { $song }
 
 # Announcements
 wx-opening = Opening { $title }
+wx-starting = Starting { $title }
+wx-no-songs = { $title } has no songs to play
 wx-opened = { $title }, { $count ->
     [one] { $count } song
    *[other] { $count } songs

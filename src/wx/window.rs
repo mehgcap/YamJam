@@ -1,6 +1,6 @@
 //! The window: a tab for each part of YouTube Music, each a list, with a menu bar that has
-//! every command and its keys. Opening an album, playlist, artist or category shows it in
-//! the same tab, and Back returns to the row it was opened from.
+//! every command and its keys. Enter plays an album or playlist, and Ctrl+Enter shows its
+//! songs. What's opened, an artist or a category too, shows in the same tab, and Back returns to the row it was opened from.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -145,7 +145,7 @@ enum Cmd {
     Find,
     SearchNow,
     Open,
-    PlayAll,
+    OpenList,
     PlayNext,
     AddQueue,
     Remove,
@@ -188,7 +188,7 @@ const MENU: [Cmd; 25] = [
     Cmd::LikePlaying,
     Cmd::ToggleAnnounce,
     Cmd::Open,
-    Cmd::PlayAll,
+    Cmd::OpenList,
     Cmd::PlayNext,
     Cmd::AddQueue,
     Cmd::Remove,
@@ -465,11 +465,18 @@ fn context_menu() {
 
 fn row_commands(row: &Row, queue: bool) -> Vec<(Cmd, &'static str)> {
     let mut out = Vec::new();
-    if row.track().is_some() || row.opens().is_some() {
-        out.push((Cmd::Open, crate::tr!("wx-open")));
-    }
-    if matches!(row.opens(), Some((Target::Album(_) | Target::Playlist(_), _))) {
-        out.push((Cmd::PlayAll, crate::tr!("wx-play-all")));
+    match row.opens() {
+        Some((Target::Album(_) | Target::Playlist(_), _)) => {
+            out.extend([(Cmd::Open, crate::tr!("wx-play")), (Cmd::OpenList, crate::tr!("wx-open-songs"))]);
+        }
+        Some(_) => out.push((Cmd::Open, crate::tr!("wx-open"))),
+        None if row.track().is_some() => {
+            out.push((Cmd::Open, crate::tr!("wx-play")));
+            if !queue {
+                out.push((Cmd::OpenList, crate::tr!("wx-play-list")));
+            }
+        }
+        None => {}
     }
     if let Some(t) = row.track() {
         out.extend([(Cmd::PlayNext, crate::tr!("wx-play-next")), (Cmd::AddQueue, crate::tr!("wx-add-queue"))]);
@@ -553,8 +560,8 @@ fn menu_bar(settings: &Settings) -> MenuBar {
 
     let mut row = Menu::builder();
     for (cmd, label, keys) in [
-        (Cmd::Open, crate::tr!("wx-open"), ""),
-        (Cmd::PlayAll, crate::tr!("wx-play-all"), "Ctrl+Enter"),
+        (Cmd::Open, crate::tr!("wx-play-or-open"), ""),
+        (Cmd::OpenList, crate::tr!("wx-open-list"), "Ctrl+Enter"),
         (Cmd::PlayNext, crate::tr!("wx-play-next"), "Ctrl+Shift+Q"),
         (Cmd::AddQueue, crate::tr!("wx-add-queue"), "Ctrl+Q"),
         (Cmd::Remove, crate::tr!("wx-remove-queue"), ""),
@@ -607,7 +614,7 @@ impl App {
             }
             Cmd::SearchNow => self.search(),
             Cmd::Open => self.open_row(),
-            Cmd::PlayAll => self.play_all(),
+            Cmd::OpenList => self.open_list(),
             Cmd::PlayNext | Cmd::AddQueue => {
                 if let Some(t) = self.selected_track() {
                     let next = cmd == Cmd::PlayNext;
@@ -915,8 +922,13 @@ impl App {
             return self.player.play_index(at);
         }
         let Some(row) = self.selected_row().cloned() else { return };
-        if let Some((target, title)) = row.opens() {
-            return self.open_target(target, title);
+        match row.opens() {
+            Some((target @ (Target::Album(_) | Target::Playlist(_)), title)) => {
+                self.say(&crate::tr!("wx-starting", title = title));
+                return self.backend.request(Req::PlayCollection { target: target.clone() });
+            }
+            Some((target, title)) => return self.open_target(target, title),
+            None => {}
         }
         match row {
             Row::Song { .. } | Row::Card(_) => {
@@ -962,21 +974,22 @@ impl App {
         }
     }
 
-    /// Plays the selected album or playlist from its first song; on a song, its list.
-    fn play_all(&mut self) {
+    /// Shows the selected album's or playlist's songs, which Enter plays; on a song, plays
+    /// all of the list it's in.
+    fn open_list(&mut self) {
         let Some(row) = self.selected_row().cloned() else { return };
-        match row.opens() {
-            Some((target @ (Target::Album(_) | Target::Playlist(_)), title)) => {
-                self.say(&crate::tr!("wx-opening", title = title));
-                self.backend.request(Req::PlayCollection { target: target.clone() });
-            }
-            _ if self.tab == Tab::Queue => {}
-            _ => {
-                let run = self.selected_index().and_then(|at| rows::run_from(&self.view().rows, at));
-                if let Some((tracks, _)) = run {
-                    self.player.play_all(tracks);
-                }
-            }
+        if let Some((target, title)) = row.opens() {
+            return self.open_target(target, title);
+        }
+        if row.track().is_none() {
+            return self.open_row();
+        }
+        if self.tab == Tab::Queue {
+            return;
+        }
+        let run = self.selected_index().and_then(|at| rows::run_from(&self.view().rows, at));
+        if let Some((tracks, _)) = run {
+            self.player.play_all(tracks);
         }
     }
 
@@ -1193,6 +1206,7 @@ impl App {
                     self.push(tab, m.title, rows::shelves(&m.shelves), 0, None);
                 }
             }
+            Resp::PlayQueue { tracks, title, .. } if tracks.is_empty() => self.say(&crate::tr!("wx-no-songs", title = title.as_str())),
             Resp::PlayQueue { tracks, .. } => self.player.play_all(tracks),
             Resp::Liked { like: true, .. } => self.say(crate::tr!("wx-liked")),
             Resp::LoggedIn(on) => self.on_logged_in(on),
