@@ -156,6 +156,26 @@ fn unshuffled(queue: Vec<Entry>, index: usize) -> (Vec<Entry>, usize) {
     (before, at)
 }
 
+/// `tracks` without the explicit ones, and where the one at `at` is then: if it was one, the
+/// next that's left.
+fn clean(mut tracks: Vec<Track>, at: Option<usize>) -> (Vec<Track>, Option<usize>) {
+    let at = at.map(|at| tracks[..at].iter().filter(|t| !t.explicit).count());
+    tracks.retain(|t| !t.explicit);
+    let last = tracks.len().saturating_sub(1);
+    (tracks, at.map(|at| at.min(last)))
+}
+
+/// Takes the explicit songs out of `queue`, all but the one at `index`; where that is now.
+fn drop_explicit(queue: &mut Vec<Entry>, index: usize) -> usize {
+    let before = queue[..index].iter().filter(|e| !e.track.explicit).count();
+    let mut at = 0;
+    queue.retain(|e| {
+        at += 1;
+        at == index + 1 || !e.track.explicit
+    });
+    before
+}
+
 /// The queue as it's kept between runs: the songs themselves, as the list they came from
 /// may change or go.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -216,6 +236,7 @@ pub struct Player {
     radio_asks: u64,
     radio_pending: Option<u64>,
     autoplay: bool,
+    hide_explicit: bool,
     play_songs: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
@@ -227,9 +248,9 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(backend: Backend, audio: AudioHandle, media: Option<Media>, autoplay: bool, play_songs: bool) -> Self {
+    pub fn new(backend: Backend, audio: AudioHandle, media: Option<Media>, autoplay: bool, hide_explicit: bool, play_songs: bool) -> Self {
         Self {
-            backend, audio, media, autoplay, play_songs,
+            backend, audio, media, autoplay, hide_explicit, play_songs,
             queue: Vec::new(), index: None, playing_as: None, uids: 0, generation: 0, loading: false, from: Duration::ZERO, resume_at: None, ended: false,
             recoveries: 0, skips: 0, radio_asks: 0, radio_pending: None, notes: Vec::new(),
             shuffle: false, repeat: Repeat::Off, station: false, again: false,
@@ -254,6 +275,8 @@ impl Player {
         self.hold(Duration::from_millis(saved.position_ms));
         self.show_in_media(&track);
         self.notes.push(Note::Queue);
+        // Settings can have changed in the original since.
+        self.drop_explicit();
     }
 
     pub fn current(&self) -> Option<&Track> {
@@ -302,6 +325,10 @@ impl Player {
     }
 
     fn play_list(&mut self, tracks: Vec<Track>, at: Option<usize>) {
+        let (tracks, at) = if self.hide_explicit { clean(tracks, at) } else { (tracks, at) };
+        if tracks.is_empty() {
+            return self.notes.push(Note::Say(crate::tr!("status-no-clean-tracks").to_owned()));
+        }
         let list = tracks.into_iter().map(|t| self.entry(t, Origin::List)).collect();
         let (list, at) = arranged(list, at, self.shuffle);
         self.queue = replaced(std::mem::take(&mut self.queue), self.index, list, at);
@@ -315,6 +342,9 @@ impl Player {
     /// would be like the last song the listener added.
     pub fn play_radio(&mut self, track: Track) {
         self.play(vec![track.clone()], 0);
+        if self.hides(&track) {
+            return;
+        }
         self.station = true;
         self.ask_radio(track);
     }
@@ -335,17 +365,52 @@ impl Player {
     pub fn next_repeat(&mut self) {
         self.repeat = self.repeat.next();
         if self.repeat == Repeat::All && !self.station {
-            self.radio_pending = None;
-            // One that's playing stays, as does what came before it.
-            let from = self.index.map_or(0, |i| i + 1);
-            let mut at = 0;
-            self.queue.retain(|e| {
-                at += 1;
-                at <= from || e.origin != Origin::Radio
-            });
+            self.drop_radio();
         }
         self.queue_changed();
         self.top_up();
+    }
+
+    /// Takes out the radio's songs still to come.
+    fn drop_radio(&mut self) {
+        self.radio_pending = None;
+        // One that's playing stays, as does what came before it.
+        let from = self.index.map_or(0, |i| i + 1);
+        let mut at = 0;
+        self.queue.retain(|e| {
+            at += 1;
+            at <= from || e.origin != Origin::Radio
+        });
+    }
+
+    /// Whether songs like the last one follow the queue. Off, those already in it go, but
+    /// for a radio that was asked for.
+    pub fn set_autoplay(&mut self, on: bool) {
+        self.autoplay = on;
+        if !on && !self.station {
+            self.drop_radio();
+        }
+        self.queue_changed();
+        self.top_up();
+    }
+
+    pub fn set_hide_explicit(&mut self, on: bool) {
+        self.hide_explicit = on;
+        self.drop_explicit();
+        self.queue_changed();
+        self.top_up();
+    }
+
+    fn hides(&self, t: &Track) -> bool {
+        self.hide_explicit && t.explicit
+    }
+
+    /// Takes the explicit songs out, when they're hidden, but for the one playing: it plays
+    /// to its end, and goes once another plays.
+    fn drop_explicit(&mut self) {
+        if self.hide_explicit && let Some(index) = self.index {
+            self.index = Some(drop_explicit(&mut self.queue, index));
+        }
     }
 
     /// Another song may be next.
@@ -359,19 +424,26 @@ impl Player {
     /// The song after the current one.
     fn following(&self) -> Option<usize> {
         let next = self.index? + 1;
-        if next < self.queue.len() { Some(next) } else { (self.repeat == Repeat::All).then_some(0) }
+        let next = if next < self.queue.len() { Some(next) } else { (self.repeat == Repeat::All).then_some(0) };
+        next.filter(|i| !self.hides(&self.queue[*i].track))
     }
 
     pub fn play_index(&mut self, at: usize) {
         if at < self.queue.len() {
             self.index = Some(at);
+            self.drop_explicit();
             self.play_current();
         }
     }
 
     /// Queue `track`: after the song playing (`next`), or after all but the radio's songs.
-    pub fn enqueue(&mut self, track: Track, next: bool) {
-        let Some(index) = self.index else { return self.play(vec![track], 0) };
+    /// Whether it was: an explicit one isn't while those are hidden.
+    pub fn enqueue(&mut self, track: Track, next: bool) -> bool {
+        let hidden = self.hides(&track);
+        let Some(index) = self.index.filter(|_| !hidden) else {
+            self.play_list(vec![track], Some(0));
+            return !hidden;
+        };
         let entry = self.entry(track, Origin::Added);
         let at = place(&self.queue, index, next);
         self.queue.insert(at, entry);
@@ -379,6 +451,7 @@ impl Player {
         if std::mem::take(&mut self.ended) {
             self.next();
         }
+        true
     }
 
     /// Whether the song at `at` was taken out: the one playing stays.
@@ -538,7 +611,7 @@ impl Player {
                 self.prefetch();
             }
             AudioEvent::Finished { generation } if generation == self.generation => match self.following() {
-                _ if self.repeat == Repeat::One => {
+                _ if self.repeat == Repeat::One && !self.current().is_some_and(|t| self.hides(t)) => {
                     self.play_current();
                     self.again = true;
                 }
@@ -606,7 +679,7 @@ impl Player {
     fn add_radio(&mut self, tracks: Vec<Track>) {
         let before = self.queue.len();
         for t in tracks {
-            if !self.queue.iter().any(|e| e.track.id == t.id) {
+            if !self.hides(&t) && !self.queue.iter().any(|e| e.track.id == t.id) {
                 let entry = self.entry(t, Origin::Radio);
                 self.queue.push(entry);
             }
@@ -653,6 +726,21 @@ mod tests {
 
     fn ids(queue: &[Entry]) -> Vec<&str> {
         queue.iter().map(|e| e.track.id.as_str()).collect()
+    }
+
+    #[test]
+    fn explicit_songs_go_but_for_the_one_playing() {
+        let mut q = queue(&[("a", Origin::List), ("B", Origin::List), ("C", Origin::List), ("d", Origin::Added), ("E", Origin::Radio)]);
+        for e in &mut q {
+            e.track.explicit = e.track.id.chars().all(char::is_uppercase);
+        }
+        let tracks: Vec<_> = q.iter().map(|e| e.track.clone()).collect();
+        assert_eq!(drop_explicit(&mut q, 2), 1);
+        assert_eq!(ids(&q), ["a", "C", "d"]);
+        // The one picked, or the next that's left, or the last.
+        let at = |i| clean(tracks.clone(), Some(i)).1;
+        assert_eq!((at(0), at(1), at(3), at(4)), (Some(0), Some(1), Some(1), Some(1)));
+        assert_eq!(clean(tracks[1..3].to_vec(), Some(1)).0.len(), 0);
     }
 
     #[test]

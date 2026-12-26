@@ -9,6 +9,7 @@
 mod lyrics;
 mod player;
 mod rows;
+mod settings;
 mod window;
 
 use std::collections::HashMap;
@@ -44,15 +45,21 @@ struct Settings {
     announce: bool,
     shuffle: bool,
     repeat: player::Repeat,
+    /// The Settings dialog's, once it's been used.
+    chosen: Option<settings::Choices>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: None, announce: true, shuffle: false, repeat: player::Repeat::Off }
+        Self { volume: None, announce: true, shuffle: false, repeat: player::Repeat::Off, chosen: None }
     }
 }
 
 impl Settings {
+    fn choices(&self, original: &Original) -> settings::Choices {
+        self.chosen.clone().unwrap_or_else(|| settings::Choices::of(original))
+    }
+
     fn file(dir: &Path) -> PathBuf {
         dir.join("accessible.json")
     }
@@ -134,7 +141,7 @@ pub fn run() {
     crate::deeplink::listen(wake);
     let settings = Settings::load(&dir);
     let started = wxdragon::main(move |_| match core(&dir, &original, &settings) {
-        Ok(core) => window::open(core, &original, settings),
+        Ok(core) => window::open(core, original, settings),
         Err(e) => {
             log::error!("failed to start: {e:#}");
             crate::show_startup_error(&format!("{e:#}"), false);
@@ -162,21 +169,22 @@ fn core(dir: &Path, original: &Original, settings: &Settings) -> anyhow::Result<
     let theirs = if original.get("log_volume").is_none() { theirs.cbrt() } else { theirs };
     // Dev hook: YTM_MUTE starts silent.
     let volume = if std::env::var_os("YTM_MUTE").is_some() { 0.0 } else { settings.volume.unwrap_or(theirs).clamp(0.0, 1.0) };
-    let device = crate::destination::Destination::parse(original.get("output_device").unwrap_or_default());
+    let choices = settings.choices(original);
+    let device = crate::destination::Destination::parse(&choices.device);
     crate::destination::set_allowed(original.on("local_network", false));
 
     let (audio_tx, events) = crossbeam_channel::unbounded();
     let audio = crate::audio::spawn(volume, original.on("log_volume", true), device, audio_tx, wake);
-    audio.set_normalize(original.get("normalize").map_or_else(Default::default, crate::audio::Normalize::from_key));
+    audio.set_normalize(choices.normalize(original));
     audio.set_pause_fade(original.on("pause_fade", true));
     audio.set_skip_silence(original.on("skip_silence", false));
 
     let (resp_tx, responses) = crossbeam_channel::unbounded();
     let backend = Backend::new(dir.to_owned(), resp_tx, audio.clone(), Arc::new(wake))?;
-    backend.set_high_quality(original.on("high_quality", true));
+    backend.set_high_quality(choices.high_quality);
     backend.set_backup_stream(original.on("backup_stream", false));
     backend.set_music_premium(original.on("music_premium", false));
-    backend.set_hide_explicit(original.on("hide_explicit", false), original.on("restricted_mode", false));
+    backend.set_hide_explicit(choices.hide_explicit, original.on("restricted_mode", false));
     let country = original.get("content_country").or(crate::locale::system_country());
     backend.set_locale(crate::locale::Locale::from_codes(original.get("content_language"), country));
     crate::ytm::set_podcasts(false);

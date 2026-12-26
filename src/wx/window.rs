@@ -20,6 +20,7 @@ use wxdragon::prelude::*;
 use super::lyrics::{self, Sheet};
 use super::player::{Note, Player, Repeat, Saved};
 use super::rows::{self, Row};
+use super::settings::{self, Choices};
 use super::{Core, Original, Settings, wake};
 use crate::audio::AudioEvent;
 use crate::backend::{ArtistPage, Backend, Req, Resp, SearchResults, SearchSection};
@@ -120,6 +121,9 @@ impl Load {
 struct View {
     id: u64,
     title: String,
+    /// All of them, with the explicit songs too.
+    all: Vec<Row>,
+    /// Those the list shows.
     rows: Vec<Row>,
     keys: Vec<u64>,
     /// The row to come back to.
@@ -170,13 +174,15 @@ enum Cmd {
     Lyrics,
     /// Asked about first (see `sure_to_sign_out`).
     SignOut,
+    /// Shown by the menu itself (see `show_settings`).
+    Settings,
 }
 
 const FIRST_ID: Id = ID_HIGHEST + 100;
 const FIRST_TAB_ID: Id = FIRST_ID + 100;
 
 /// The commands with a menu item, whose place here is their id's.
-const MENU: [Cmd; 25] = [
+const MENU: [Cmd; 26] = [
     Cmd::SignIn,
     Cmd::Refresh,
     Cmd::PlayPause,
@@ -202,6 +208,7 @@ const MENU: [Cmd; 25] = [
     Cmd::Repeat,
     Cmd::SignOut,
     Cmd::Lyrics,
+    Cmd::Settings,
 ];
 
 fn id_of(cmd: Cmd) -> Id {
@@ -265,6 +272,10 @@ struct App {
     /// The queue has changed since it was saved.
     unsaved: bool,
     settings: Settings,
+    /// The Settings dialog's, as they are now.
+    choices: Choices,
+    /// Of the original's settings, for `choices` to go by.
+    original: Original,
     /// The original's lyrics settings: which source goes first, and their timing.
     lyric_prefs: crate::ui::LyricPrefs,
     /// The song whose lyrics are on their way.
@@ -299,7 +310,7 @@ struct App {
 }
 
 /// Builds the window and starts loading.
-pub fn open(core: Core, original: &Original, settings: Settings) {
+pub fn open(core: Core, original: Original, settings: Settings) {
     let Core { backend, audio, responses, events } = core;
     let frame = Frame::builder().with_title(crate::tr!("wx-app-name")).with_size(Size::new(900, 640)).build();
     let panel = Panel::builder(&frame).build();
@@ -336,7 +347,7 @@ pub fn open(core: Core, original: &Original, settings: Settings) {
                 _ => Row::Info(crate::tr!("wx-loading").to_owned()),
             };
             let id = Tab::ALL.iter().position(|t| *t == tab).unwrap_or_default() as u64;
-            Page { list, views: vec![View { id, title: name.to_owned(), rows: vec![first], keys: Vec::new(), selected: None, load: 0, artist: None }] }
+            Page { list, views: vec![View { id, title: name.to_owned(), all: vec![first], rows: Vec::new(), keys: Vec::new(), selected: None, load: 0, artist: None }] }
         })
         .collect();
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
@@ -350,7 +361,8 @@ pub fn open(core: Core, original: &Original, settings: Settings) {
     let (media_tx, media) = crossbeam_channel::unbounded();
     let mut controls = crate::media::Media::new(Some(frame.get_handle()), media_tx, crate::media::Direct::new(audio.clone()), wake);
     controls.set_enabled(true);
-    let mut player = Player::new(backend.clone(), audio.clone(), Some(controls), original.on("autoplay", true), original.on("play_songs", true));
+    let choices = settings.choices(&original);
+    let mut player = Player::new(backend.clone(), audio.clone(), Some(controls), choices.autoplay, choices.hide_explicit, original.on("play_songs", true));
     (player.shuffle, player.repeat) = (settings.shuffle, settings.repeat);
 
     let lyric_prefs = crate::ui::LyricPrefs::load(&|key| original.get(key).map(str::to_owned));
@@ -359,11 +371,12 @@ pub fn open(core: Core, original: &Original, settings: Settings) {
     let logged_in = backend.is_logged_in();
     log::info!("signed in: {logged_in}");
     let hl = crate::locale::Locale::from_codes(original.get("content_language"), None).hl;
+    let home_videos = original.on("home_videos", false);
     let ids = Tab::ALL.len() as u64;
     let mut app = App {
-        backend, audio, responses, events, media, player, unsaved: false, settings, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
+        backend, audio, responses, events, media, player, unsaved: false, settings, choices, original, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
         tab: Tab::ForYou, logged_in, account: None, name_account: false, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
-        home: Vec::new(), home_pages: 0, home_videos: original.on("home_videos", false), hl, results: None, status: String::new(), title: String::new(),
+        home: Vec::new(), home_pages: 0, home_videos, hl, results: None, status: String::new(), title: String::new(),
     };
     for tab in Tab::ALL {
         app.show(tab, Select::Start);
@@ -393,7 +406,9 @@ pub fn open(core: Core, original: &Original, settings: Settings) {
             frame.close(false);
         } else if let Some(cmd) = cmd_of(e.get_id()) {
             // Asked outside of any command, for songs to go on meanwhile.
-            if cmd != Cmd::SignOut || sure_to_sign_out(&frame) {
+            if cmd == Cmd::Settings {
+                show_settings();
+            } else if cmd != Cmd::SignOut || sure_to_sign_out(&frame) {
                 send(cmd);
             }
         } else {
@@ -514,6 +529,20 @@ fn show_lyrics() {
     lyrics::show(&frame, sheet, &title, move |sheet| shell.app.try_borrow().ok()?.lyrics_time(sheet));
 }
 
+/// Outside of any command, as the lyrics are.
+fn show_settings() {
+    let Some(shell) = SHELL.with(|s| s.borrow().clone()) else { return };
+    let (frame, now) = {
+        let Ok(app) = shell.app.try_borrow() else { return };
+        (app.frame, app.choices.clone())
+    };
+    if let Some(chosen) = settings::show(&frame, &now)
+        && let Ok(mut app) = shell.app.try_borrow_mut()
+    {
+        app.choose(chosen);
+    }
+}
+
 fn sure_to_sign_out(frame: &Frame) -> bool {
     let title = format!("{} - {}", crate::tr!("wx-title-sign-out"), crate::tr!("wx-app-name"));
     let dialog = MessageDialog::builder(frame, crate::tr!("wx-sign-out-body"), &title)
@@ -541,6 +570,7 @@ fn menu_bar(settings: &Settings) -> MenuBar {
     let mut file = Menu::builder();
     file = item(file, Cmd::SignIn, crate::tr!("wx-sign-in"), "");
     file = item(file, Cmd::Refresh, crate::tr!("wx-refresh"), "F5");
+    file = item(file, Cmd::Settings, crate::tr!("wx-settings"), "Ctrl+,");
     let file = file.append_separator().append_item(ID_EXIT, &format!("{}\tAlt+F4", crate::tr!("wx-exit")), "").build();
 
     let mut playback = Menu::builder();
@@ -626,8 +656,9 @@ impl App {
             Cmd::PlayNext | Cmd::AddQueue => {
                 if let Some(t) = self.selected_track() {
                     let next = cmd == Cmd::PlayNext;
-                    self.player.enqueue(t, next);
-                    self.say(if next { crate::tr!("wx-queued-next") } else { crate::tr!("wx-queued") });
+                    if self.player.enqueue(t, next) {
+                        self.say(if next { crate::tr!("wx-queued-next") } else { crate::tr!("wx-queued") });
+                    }
                 }
             }
             Cmd::Remove => {
@@ -672,6 +703,7 @@ impl App {
             Cmd::Refresh => self.refresh(),
             Cmd::SignIn => self.sign_in(),
             Cmd::SignOut => self.backend.request(Req::Logout),
+            Cmd::Settings => {}
             Cmd::PlayPause => match self.player.toggle() {
                 Some(true) => {}
                 Some(false) => self.say(crate::tr!("wx-paused")),
@@ -771,6 +803,39 @@ impl App {
         }
     }
 
+    /// What was chosen in the Settings dialog, from now on.
+    fn choose(&mut self, new: Choices) {
+        let old = std::mem::replace(&mut self.choices, new.clone());
+        if new.device != old.device {
+            self.audio.send(crate::audio::AudioCmd::SetDestination(crate::destination::Destination::parse(&new.device)));
+        }
+        if new.even_volume != old.even_volume {
+            self.audio.set_normalize(new.normalize(&self.original));
+        }
+        self.backend.set_high_quality(new.high_quality);
+        self.backend.set_hide_explicit(new.hide_explicit, self.original.on("restricted_mode", false));
+        if new.autoplay != old.autoplay {
+            self.player.set_autoplay(new.autoplay);
+        }
+        if new.hide_explicit != old.hide_explicit {
+            self.player.set_hide_explicit(new.hide_explicit);
+            for tab in Tab::ALL {
+                self.show(tab, Select::Keep);
+            }
+        }
+        self.settings.chosen = Some(new);
+        self.settings.save(self.backend.data_dir());
+        self.take_notes();
+    }
+
+    fn hides(&self, t: &Track) -> bool {
+        self.choices.hide_explicit && t.explicit
+    }
+
+    fn shown(&self, rows: Vec<Row>) -> Vec<Row> {
+        if self.choices.hide_explicit { rows::without_explicit(&rows) } else { rows }
+    }
+
     // What's shown
 
     fn view(&self) -> &View {
@@ -791,9 +856,14 @@ impl App {
 
     /// Shows a tab's newest page as its rows are now.
     fn show(&mut self, tab: Tab, select: Select<u64>) {
-        let playing = self.player.index;
+        let (playing, hide) = (self.player.index, self.choices.hide_explicit);
         let page = &mut self.pages[tab as usize];
         let Some(view) = page.views.last_mut() else { return };
+        // The queue has its own way with explicit songs: the one playing stays in it.
+        view.rows = if hide && tab != Tab::Queue { rows::without_explicit(&view.all) } else { view.all.clone() };
+        if view.rows.is_empty() {
+            view.rows.push(Row::Info(crate::tr!("wx-nothing-here").to_owned()));
+        }
         // The queue's rows have keys of their own (`show_queue`).
         if tab != Tab::Queue || view.keys.len() != view.rows.len() {
             view.keys = rows::keys(view.id, &view.rows);
@@ -808,12 +878,9 @@ impl App {
     }
 
     /// Changes a tab's own list, showing it unless a page is open over it.
-    fn set_root(&mut self, tab: Tab, mut rows: Vec<Row>, select: Select<u64>) {
-        if rows.is_empty() {
-            rows.push(Row::Info(crate::tr!("wx-nothing-here").to_owned()));
-        }
+    fn set_root(&mut self, tab: Tab, rows: Vec<Row>, select: Select<u64>) {
         let page = &mut self.pages[tab as usize];
-        page.views[0].rows = rows;
+        page.views[0].all = rows;
         if page.views.len() == 1 {
             self.show(tab, select);
         }
@@ -828,17 +895,14 @@ impl App {
         self.set_root(Tab::Queue, rows, Select::Keep);
     }
 
-    fn push(&mut self, tab: Tab, title: String, mut rows: Vec<Row>, load: u64, artist: Option<ArtistPage>) {
-        if rows.is_empty() {
-            rows.push(Row::Info(crate::tr!("wx-nothing-here").to_owned()));
-        }
+    fn push(&mut self, tab: Tab, title: String, rows: Vec<Row>, load: u64, artist: Option<ArtistPage>) {
         self.ids += 1;
         let page = &mut self.pages[tab as usize];
         let selected = page.list.selected();
         if let Some(under) = page.views.last_mut() {
             under.selected = selected;
         }
-        page.views.push(View { id: self.ids, title, rows, keys: Vec::new(), selected: None, load, artist });
+        page.views.push(View { id: self.ids, title, all: rows, rows: Vec::new(), keys: Vec::new(), selected: None, load, artist });
         self.show(tab, Select::Start);
     }
 
@@ -1177,7 +1241,8 @@ impl App {
             }
             Resp::Collection { load, c, .. } => {
                 if let Some(Load::Collection(tab)) = self.loads.remove(&load) {
-                    let count = c.count.unwrap_or(0).max(c.tracks.len() as u64) as usize;
+                    let hidden = c.tracks.iter().filter(|t| self.hides(t)).count();
+                    let count = c.count.unwrap_or(0).max(c.tracks.len() as u64) as usize - hidden;
                     self.push(tab, c.title.clone(), rows::tracks(&c.tracks), load, None);
                     if tab == self.tab {
                         self.say(&crate::tr!("wx-opened", title = c.title.as_str(), count = count));
@@ -1189,7 +1254,7 @@ impl App {
                     let page = &mut self.pages[tab as usize];
                     let top = page.views.len() - 1;
                     if let Some(at) = page.views.iter().position(|v| v.load == load && v.load != 0) {
-                        page.views[at].rows.extend(rows::tracks(&tracks));
+                        page.views[at].all.extend(rows::tracks(&tracks));
                         if at == top {
                             self.show(tab, Select::Keep);
                         }
@@ -1207,7 +1272,7 @@ impl App {
                             && let Some(shelf) = a.releases.get_mut(shelf)
                         {
                             shelf.finish(found.clone(), &Link { name: a.name.clone(), id: Some(id.clone()) });
-                            view.rows = rows::artist(a);
+                            view.all = rows::artist(a);
                             if i == top {
                                 changed = Some(tab);
                             }
@@ -1275,12 +1340,12 @@ impl App {
         if !self.finish(&Load::Search(results.query.clone())) {
             return;
         }
-        let rows = rows::search(&results);
-        let count = rows.iter().filter(|r| !matches!(r, Row::Heading(_) | Row::More { .. })).count();
+        let all = rows::search(&results);
+        let count = self.shown(all.clone()).iter().filter(|r| !matches!(r, Row::Heading(_) | Row::More { .. })).count();
         let told = if count == 0 { crate::tr!("wx-no-results", query = results.query.as_str()) } else { crate::tr!("wx-found", count = count) };
         self.results = Some(results);
-        let rows = if rows.is_empty() { vec![Row::Info(told.clone())] } else { rows };
-        self.set_root(Tab::Search, rows, Select::Start);
+        let all = if all.is_empty() { vec![Row::Info(told.clone())] } else { all };
+        self.set_root(Tab::Search, all, Select::Start);
         // From the field to what it found, unless the listener has gone elsewhere.
         if self.tab == Tab::Search && self.field.has_focus() && count > 0 {
             self.pages[Tab::Search as usize].list.set_focus();
@@ -1303,12 +1368,14 @@ impl App {
         let first = list.len();
         list.extend(tracks);
         *more = continuation;
-        let id = list.get(first).map(|t| t.id.clone());
-        let rows = rows::search(r);
+        let hide = self.choices.hide_explicit;
+        let id = list[first..].iter().find(|t| !(hide && t.explicit)).map(|t| t.id.clone());
+        let all = rows::search(r);
+        let rows = self.shown(all.clone());
         let to = id.and_then(|id| rows.iter().rposition(|row| matches!(row, Row::Song { track, .. } if track.id == id)));
         let root = &self.pages[Tab::Search as usize].views[0];
         let select = to.map_or(Select::Keep, |i| Select::Key(rows::keys(root.id, &rows)[i]));
-        self.set_root(Tab::Search, rows, select);
+        self.set_root(Tab::Search, all, select);
     }
 
     fn on_artist(&mut self, mut a: ArtistPage) {
@@ -1330,7 +1397,7 @@ impl App {
                 self.asked.retain(|s| s != source);
                 for tab in Tab::ALL.into_iter().filter(|t| t.source() == *source) {
                     // One loaded before keeps what it has.
-                    if matches!(self.pages[tab as usize].views[0].rows[..], [Row::Info(_)]) {
+                    if matches!(self.pages[tab as usize].views[0].all[..], [Row::Info(_)]) {
                         self.set_root(tab, vec![Row::Retry], Select::Keep);
                     }
                 }

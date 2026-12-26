@@ -273,6 +273,21 @@ pub fn artist(a: &ArtistPage) -> Vec<Row> {
     out
 }
 
+/// `rows` without the explicit songs, or the headings that leaves with nothing under them.
+pub fn without_explicit(rows: &[Row]) -> Vec<Row> {
+    let mut out: Vec<Row> = Vec::new();
+    for row in rows.iter().filter(|r| !r.track().is_some_and(|t| t.explicit)) {
+        if matches!(row, Row::Heading(_)) && matches!(out.last(), Some(Row::Heading(_))) {
+            out.pop();
+        }
+        out.push(row.clone());
+    }
+    if matches!(out.last(), Some(Row::Heading(_))) {
+        out.pop();
+    }
+    out
+}
+
 /// The songs that play from row `at` on, and which of them is that row: its section, when
 /// that plays through, else the one song.
 pub fn run_from(rows: &[Row], at: usize) -> Option<(Vec<Track>, usize)> {
@@ -321,6 +336,16 @@ mod tests {
         assert_eq!(card_label(&card("Homogenic", "Album • Björk", Target::Album("a".into()))), "Homogenic, Album, Björk");
         assert_eq!(card_label(&card("Hunter", "Single • Björk", Target::Album("a".into()))), "Hunter, Single, Björk");
         assert_eq!(card_label(&card("My Mix 1", "Björk, Portishead", Target::Playlist("p".into()))), "My Mix 1, Björk, Portishead, playlist");
+    }
+
+    #[test]
+    fn a_section_of_explicit_songs_goes_with_them() {
+        let song = |id: &str, explicit| Row::Song { track: Track { explicit, ..track(id) }, run: true };
+        let heading = |t: &str| Row::Heading(t.into());
+        let as_card = Row::Card(card("c", "", Target::Song(Track { explicit: true, ..track("c") })));
+        let rows = [heading("A"), song("a", true), heading("B"), song("b", false), as_card, heading("C"), song("d", true)];
+        let left: Vec<_> = without_explicit(&rows).iter().map(Row::identity).collect();
+        assert_eq!(left, ["h:B", "s:b"]);
     }
 
     #[test]

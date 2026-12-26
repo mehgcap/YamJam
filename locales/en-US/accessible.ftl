@@ -31,6 +31,7 @@ wx-sign-out-body = Your library, likes and suggestions won't show until you sign
 wx-sign-out = Sign out
 wx-cancel = Cancel
 wx-refresh = &Refresh this tab
+wx-settings = Se&ttings…
 wx-exit = E&xit
 wx-play-pause = &Pause or resume
 wx-next = &Next song
@@ -60,6 +61,15 @@ wx-go-artist = Go to a&rtist
 wx-go-album = Go to al&bum
 wx-back = &Back
 wx-search = &Search
+
+# Settings
+wx-title-settings = Settings
+wx-set-device = Output &device:
+wx-set-even-volume = &Even out volume between songs
+wx-set-high-quality = High audio &quality
+wx-set-autoplay = &Keep playing similar songs when the queue ends
+wx-set-hide-explicit = &Hide explicit songs
+wx-ok = OK
 
 # Lyrics
 wx-title-lyrics = Lyrics for { $song }
