@@ -333,6 +333,15 @@ pub fn sure(parent: &Frame, title: &str, body: &str, yes: &str) -> bool {
     dialog.show_modal() == ID_OK
 }
 
+/// Offers something that does no harm: Enter takes it.
+pub fn offer(parent: &Frame, title: &str, body: &str, yes: &str, no: &str) -> bool {
+    let dialog = MessageDialog::builder(parent, body, &titled(title))
+        .with_style(MessageDialogStyle::OK | MessageDialogStyle::Cancel | MessageDialogStyle::IconInformation)
+        .build();
+    dialog.set_ok_cancel_labels(yes, no);
+    dialog.show_modal() == ID_OK
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

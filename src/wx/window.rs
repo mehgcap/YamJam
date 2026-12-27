@@ -173,6 +173,8 @@ impl View {
 
 /// A dialog for `ask` to show.
 enum Ask {
+    /// To sign in, at the start or once Google has ended the last sign-in.
+    SignIn { expired: bool },
     /// Which link to open.
     Link,
     /// The token to connect ListenBrainz with.
@@ -402,6 +404,10 @@ struct App {
     /// The Accounts menu was open when it was to change.
     accounts_stale: bool,
     signing_in: Arc<AtomicBool>,
+    /// The listener chose to sign out: nothing to offer signing in again for.
+    signing_out: bool,
+    /// Google ended the sign-in: a new one is to be offered, once no dialog or menu is open.
+    expired: bool,
     /// Told apart by number, for what fails or comes late.
     loads: HashMap<u64, Load>,
     ids: u64,
@@ -509,7 +515,7 @@ pub fn open(core: Core, original: Original, settings: Settings) {
     let ids = Tab::ALL.len() as u64;
     let mut app = App {
         scrobbles: Scrobbles::new(&backend), backend, audio, responses, events, media, player, unsaved: false, settings, choices, original, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
-        tab: Tab::ForYou, logged_in, account: None, name_account: false, channels: None, switching_to: None, accounts_stale: false, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
+        tab: Tab::ForYou, logged_in, account: None, name_account: false, channels: None, switching_to: None, accounts_stale: false, signing_in: Arc::default(), signing_out: false, expired: false, loads: HashMap::new(), ids, asked: Vec::new(),
         home: Vec::new(), home_pages: 0, home_videos, hl, results: None, library: [None, None, None], subscribing: HashMap::new(), adding: None, sent: Vec::new(), changing: HashMap::new(), edits: Edits::default(), rated: HashMap::new(), rating: None, liking: Vec::new(), link: None, last_playlist: None, asks: VecDeque::new(), asking: false,
         status: String::new(), title: String::new(),
     };
@@ -529,6 +535,10 @@ pub fn open(core: Core, original: Original, settings: Settings) {
         app.backend.request(Req::Channels);
         // The menus go by what's in it.
         app.load(Source::Library);
+    }
+    // Most of what's here takes an account, so signing in comes first.
+    if !logged_in {
+        app.asks.push_back(Ask::SignIn { expired: false });
     }
     let look = app.choices.check_updates && updates::due(app.settings.updates_after);
     if look {
@@ -598,9 +608,14 @@ pub fn open(core: Core, original: Original, settings: Settings) {
     frame.show(true);
     ship_shape::ui::bring_to_front_after_update(&frame);
     send(Cmd::GoTab(Tab::ForYou));
-    if look {
-        updates::check(&frame, false);
-    }
+    // Once the window is up, and one after the other.
+    wxdragon::call_after(Box::new(move || {
+        ask();
+        let frame = SHELL.with(|s| s.borrow().as_ref().and_then(|s| Some(s.app.try_borrow().ok()?.frame)));
+        if let Some(frame) = frame.filter(|_| look) {
+            updates::check(&frame, false);
+        }
+    }));
 }
 
 /// Carries out a command from a menu or its key. What some ask first is outside of any
@@ -798,6 +813,12 @@ fn ask() {
                     }
                     Some(None) => then = make(Some(track)),
                     None => {}
+                }
+            }
+            Ask::SignIn { expired } => {
+                let body = if expired { crate::tr!("backend-session-expired") } else { crate::tr!("wx-sign-in-body") };
+                if playlists::offer(&frame, crate::tr!("wx-title-sign-in"), body, crate::tr!("wx-sign-in-now"), crate::tr!("wx-not-now")) {
+                    then = Some(Box::new(|app| app.sign_in()));
                 }
             }
             Ask::Link => then = links::pick(&frame).map(|link| Box::new(move |app: &mut App| app.open_link(link)) as Then),
@@ -1007,7 +1028,10 @@ impl App {
             }
             Cmd::Refresh => self.refresh(),
             Cmd::SignIn => self.sign_in(),
-            Cmd::SignOut => self.backend.request(Req::Logout),
+            Cmd::SignOut => {
+                self.signing_out = true;
+                self.backend.request(Req::Logout);
+            }
             Cmd::Channel(at) => self.switch_channel(at),
             Cmd::Settings | Cmd::Keys | Cmd::CheckUpdates | Cmd::About | Cmd::ReportProblem => {}
             Cmd::PlayPause => match self.player.toggle() {
@@ -2131,6 +2155,10 @@ impl App {
         if self.accounts_stale {
             self.show_accounts();
         }
+        if self.expired && !menu_open() && !dialog_open(&self.frame) {
+            self.expired = false;
+            self.ask(Ask::SignIn { expired: true });
+        }
         // Closing saves it too, with how far into the song it is; this is for when the app
         // doesn't get to.
         if std::mem::take(&mut self.unsaved) {
@@ -2493,6 +2521,7 @@ impl App {
     fn on_logged_in(&mut self, on: bool) {
         self.start_over(on);
         self.name_account = on;
+        self.expired = !on && !std::mem::take(&mut self.signing_out);
         if on {
             self.backend.request(Req::Channels);
         }
@@ -2556,6 +2585,20 @@ fn menu_open() -> bool {
 #[cfg(not(windows))]
 fn menu_open() -> bool {
     false
+}
+
+/// Whether a dialog keeps the window from being used.
+#[cfg(windows)]
+fn dialog_open(frame: &Frame) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    // SAFETY: the window is there for as long as the app's state is.
+    !unsafe { IsWindowEnabled(HWND(frame.get_handle().cast())) }.as_bool()
+}
+
+#[cfg(not(windows))]
+fn dialog_open(frame: &Frame) -> bool {
+    !frame.is_enabled()
 }
 
 fn song_by(t: &Track) -> String {
