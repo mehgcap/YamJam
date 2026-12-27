@@ -11,6 +11,7 @@ mod lyrics;
 mod player;
 mod playlists;
 mod rows;
+mod scrobble;
 mod settings;
 mod updates;
 mod window;

@@ -17,6 +17,11 @@ use serde_json::{Value, json};
 
 const ROOT: &str = "https://api.listenbrainz.org/1/";
 const VAULT: &str = "listenbrainz";
+/// What listens say they were sent by, and its version.
+#[cfg(not(feature = "wx-ui"))]
+const CLIENT: (&str, &str) = ("Aeri", env!("CARGO_PKG_VERSION"));
+#[cfg(feature = "wx-ui")]
+const CLIENT: (&str, &str) = ("Aeri Accessible", include_str!("../accessible/version.txt").trim_ascii());
 /// ListenBrainz takes up to 1000 listens per request; this keeps each one small.
 const BATCH: usize = 100;
 
@@ -296,9 +301,9 @@ fn persist_queue(st: &State) {
 
 fn metadata(l: &Listen) -> Value {
     let mut info = json!({
-        "media_player": "Aeri",
-        "submission_client": "Aeri",
-        "submission_client_version": env!("CARGO_PKG_VERSION"),
+        "media_player": CLIENT.0,
+        "submission_client": CLIENT.0,
+        "submission_client_version": CLIENT.1,
         "music_service": "music.youtube.com",
         "music_service_name": "YouTube Music",
         "origin_url": format!("https://music.youtube.com/watch?v={}", l.video_id),

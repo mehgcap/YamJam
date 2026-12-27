@@ -6,7 +6,7 @@
 
 I forked this project and had Claude make changes. Please note that all modifications to the original project were done by Claude and tested by me. I am a developer, but I didn't code anything in this project myself. I just wanted a fast, accessible, nice desktop experience for Youtube Music, so I found YTM-RS and asked Claude to rework the UI. My contribution was writing this section of the Readme. I did ask Claude for a security audit, making sure the original code doesn't do anything concerning with login credentials, fingerprinting, or other potential issues. It found nothing.
 
-This also meant removing several features that I don't need or can't see. Animations, cover art, last.fm/ListenBrains support, lyrics syncing, and a few other things are gone in this version. In return, though, the following improvements were made:
+This also meant removing several features that I don't need or can't see. Animations, cover art, lyrics syncing, and a few other things are gone in this version. In return, though, the following improvements were made:
 
 * more hotkeys
 * simple lists of playlists, songs, stations, suggestions, and the like

@@ -21,6 +21,7 @@ use super::lyrics::{self, Sheet};
 use super::player::{Note, Player, Repeat, Saved};
 use super::playlists::{self, Details, Edits};
 use super::rows::{self, Row};
+use super::scrobble::{self, Scrobbles, Service};
 use super::settings::{self, Choices};
 use super::{Core, Original, Settings, links, updates, wake};
 use crate::audio::AudioEvent;
@@ -171,6 +172,8 @@ impl View {
 enum Ask {
     /// Which link to open.
     Link,
+    /// The token to connect ListenBrainz with.
+    ListenBrainz,
     /// Which playlist the song goes to.
     Add(Track),
     /// For a new playlist, with a song or none.
@@ -238,6 +241,8 @@ enum Cmd {
     Dislike,
     DislikePlaying,
     OpenLink,
+    Connect(Service),
+    Disconnect(Service),
 }
 
 const FIRST_ID: Id = ID_HIGHEST + 100;
@@ -247,7 +252,7 @@ const FIRST_CHANNEL_ID: Id = FIRST_TAB_ID + 100;
 const ACCOUNTS_AT: usize = 4;
 
 /// The commands with a menu item, whose place here is their id's.
-const MENU: [Cmd; 37] = [
+const MENU: [Cmd; 41] = [
     Cmd::SignIn,
     Cmd::Refresh,
     Cmd::PlayPause,
@@ -285,6 +290,10 @@ const MENU: [Cmd; 37] = [
     Cmd::Dislike,
     Cmd::DislikePlaying,
     Cmd::OpenLink,
+    Cmd::Connect(Service::LastFm),
+    Cmd::Disconnect(Service::LastFm),
+    Cmd::Connect(Service::ListenBrainz),
+    Cmd::Disconnect(Service::ListenBrainz),
 ];
 
 fn id_of(cmd: Cmd) -> Id {
@@ -348,6 +357,7 @@ struct App {
     events: crossbeam_channel::Receiver<AudioEvent>,
     media: crossbeam_channel::Receiver<MediaControlEvent>,
     player: Player,
+    scrobbles: Scrobbles,
     /// The queue has changed since it was saved.
     unsaved: bool,
     settings: Settings,
@@ -483,7 +493,7 @@ pub fn open(core: Core, original: Original, settings: Settings) {
     let home_videos = original.on("home_videos", false);
     let ids = Tab::ALL.len() as u64;
     let mut app = App {
-        backend, audio, responses, events, media, player, unsaved: false, settings, choices, original, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
+        scrobbles: Scrobbles::new(&backend), backend, audio, responses, events, media, player, unsaved: false, settings, choices, original, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
         tab: Tab::ForYou, logged_in, account: None, name_account: false, channels: None, switching_to: None, accounts_stale: false, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
         home: Vec::new(), home_pages: 0, home_videos, hl, results: None, library: [None, None, None], subscribing: HashMap::new(), adding: None, sent: Vec::new(), changing: HashMap::new(), edits: Edits::default(), rated: HashMap::new(), rating: None, liking: Vec::new(), link: None, last_playlist: None, asks: VecDeque::new(), asking: false,
         status: String::new(), title: String::new(),
@@ -740,6 +750,9 @@ fn ask() {
                 }
             }
             Ask::Link => then = links::pick(&frame).map(|link| Box::new(move |app: &mut App| app.open_link(link)) as Then),
+            Ask::ListenBrainz => {
+                then = scrobble::ask(&frame).map(|login| Box::new(move |app: &mut App| app.scrobbles.connect_listenbrainz(&app.backend, login)) as Then);
+            }
             Ask::New(track) => then = make(track),
             Ask::Edit { id, now } => {
                 if let Some(d) = playlists::details(&frame, Some(&now)).filter(|d| *d != now) {
@@ -893,6 +906,16 @@ impl App {
             }
             Cmd::SearchNow => self.search(),
             Cmd::OpenLink => self.ask(Ask::Link),
+            Cmd::Connect(Service::ListenBrainz) => self.ask(Ask::ListenBrainz),
+            Cmd::Connect(Service::LastFm) => {
+                self.scrobbles.connect_lastfm(&self.backend);
+                self.say(crate::tr!("wx-lastfm-allow"));
+            }
+            Cmd::Disconnect(service) => {
+                self.scrobbles.disconnect(service);
+                self.show_accounts();
+                self.say(&crate::tr!("wx-disconnected", service = service.name()));
+            }
             Cmd::Open => self.open_row(),
             Cmd::OpenList => self.open_list(),
             Cmd::PlayNext | Cmd::AddQueue => {
@@ -1959,6 +1982,26 @@ impl App {
         };
         let menu = Menu::builder().build();
         menu.append_submenu(google, &title, "");
+        for service in [Service::LastFm, Service::ListenBrainz] {
+            // Without an API key in it, this copy can't use Last.fm.
+            if service == Service::LastFm && !crate::lastfm::available() {
+                continue;
+            }
+            let user = service.user();
+            let own = Menu::builder().build();
+            let (cmd, label) = match user {
+                Some(_) => (Cmd::Disconnect(service), crate::tr!("wx-disconnect")),
+                None => (Cmd::Connect(service), crate::tr!("wx-connect")),
+            };
+            own.append(id_of(cmd), label, "", ItemKind::Normal);
+            let title = match (service, user) {
+                (Service::LastFm, Some(name)) => crate::tr!("wx-lastfm-account", name = plain(&name)),
+                (Service::LastFm, None) => crate::tr!("wx-lastfm-none").to_owned(),
+                (Service::ListenBrainz, Some(name)) => crate::tr!("wx-listenbrainz-account", name = plain(&name)),
+                (Service::ListenBrainz, None) => crate::tr!("wx-listenbrainz-none").to_owned(),
+            };
+            menu.append_submenu(own, &title, "");
+        }
         menu
     }
 
@@ -2053,6 +2096,12 @@ impl App {
             self.save_queue();
         }
         self.player.sync_media();
+        let news = self.scrobbles.news();
+        if !news.is_empty() {
+            self.show_accounts();
+            self.say(&news.join(". "));
+        }
+        self.scrobbles.sync(&self.backend, &self.player);
         // Where NVDA+End reads it.
         let status = self.playing_text().unwrap_or_else(|| crate::tr!("wx-nothing-playing").to_owned());
         if status != self.status {

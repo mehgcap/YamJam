@@ -25,6 +25,12 @@ $version = (Get-Content "$PSScriptRoot\version.txt" -Raw).Trim()
 $public = "$(Get-Content "$PSScriptRoot\update-key.txt" -Raw)".Trim()
 if (-not $public) { throw 'accessible\update-key.txt is empty: put the public key in it first.' }
 if (-not (Test-Path $Key)) { throw "There's no private key at $Key." }
+# Last.fm's API key goes into the program, from the environment or from the user's own
+# variables, which a window opened before they were set doesn't have.
+foreach ($var in 'YTM_LASTFM_API_KEY', 'YTM_LASTFM_API_SECRET') {
+    if (-not [Environment]::GetEnvironmentVariable($var)) { [Environment]::SetEnvironmentVariable($var, [Environment]::GetEnvironmentVariable($var, 'User')) }
+    if (-not [Environment]::GetEnvironmentVariable($var)) { throw "$var is not set: without it the release would have no Last.fm." }
+}
 if (-not (Get-Command minisign -ErrorAction SilentlyContinue)) { throw 'minisign is not installed: winget install jedisct1.minisign' }
 
 Push-Location $root

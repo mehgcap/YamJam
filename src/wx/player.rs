@@ -296,6 +296,11 @@ impl Player {
         self.loading
     }
 
+    /// Which play this is: a new one each time a song starts.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub fn position(&self) -> Duration {
         self.audio.status.position()
     }

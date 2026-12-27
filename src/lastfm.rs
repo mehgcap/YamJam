@@ -28,7 +28,9 @@ static API: LazyLock<Option<(String, String)>> = LazyLock::new(|| {
 });
 
 const ROOT: &str = "https://ws.audioscrobbler.com/2.0/";
-const VAULT: &str = "lastfm";
+// A sign-in only works with the API key it was made with, and the accessible interface has
+// its own key: with one name for both, each would delete the other's.
+const VAULT: &str = if cfg!(feature = "wx-ui") { "lastfm accessible" } else { "lastfm" };
 /// Last.fm takes up to 50 scrobbles per request.
 const BATCH: usize = 50;
 /// How long to wait for the user to allow access in the browser.
