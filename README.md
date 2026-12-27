@@ -4,17 +4,17 @@
   
 ## Modifications by Mehgcap
 
-I forked this project and had Claude make changes. Please note that all modifications to the original project were done by Claude and tested by me. I am a developer, but I didn't code anything in this project myself. I just wanted a fast, accessible, nice desktop experience for Youtube Music, so I found YTM-RS and asked Claude to rework the UI. My contribution was writing this section of the Readme.
+I forked this project and had Claude make changes. Please note that all modifications to the original project were done by Claude and tested by me. I am a developer, but I didn't code anything in this project myself. I just wanted a fast, accessible, nice desktop experience for Youtube Music, so I found YTM-RS and asked Claude to rework the UI. My contribution was writing this section of the Readme. I did ask Claude for a security audit, making sure the original code doesn't do anything concerning with login credentials, fingerprinting, or other potential issues. It found nothing.
 
-This also meant removing several features that I don't need or can't see. Animations, cover art, last.fm/ListenBrains support, lyrics syncing, and a few other things are gone in this version. In return, though, the following improvements were made.
+This also meant removing several features that I don't need or can't see. Animations, cover art, last.fm/ListenBrains support, lyrics syncing, and a few other things are gone in this version. In return, though, the following improvements were made:
 
 * more hotkeys
 * simple lists of playlists, songs, stations, suggestions, and the like
 * a tabbed interface with ten tabs (For You, Mixes, Suggestions, and more), where each tab can be jumped to with ctrl-1 through ctrl-0
-* a simple lyrics view that shows the lyrics in a text box; alt-j jumps you to the line currently being sung when supported
+* a simple lyrics view that shows the lyrics in a text box, with a hotkey to jump to the line currently being sung when supported
 * more hotkeys and menu items than the original
 
-The following hotkeys are supported within the app. Note that media keys are supported even when the app is not in focus.
+The following hotkeys are available within the app. Note that media keys are supported even when the app is not in focus.
 
 * ctrl-1 through ctrl-0: jump to the tab with that number
 * enter: play what you're on, such as a song in a search results list or the current playlist
@@ -35,6 +35,10 @@ The following hotkeys are supported within the app. Note that media keys are sup
 * ctrl-q: add the song you're focused on to the end of the queue, which is the list of songs waiting to play
 * ctrl-shift-q: play the song you're on next, right after the current song, then continue with the rest of the queue
 * delete: when in the queue tab (ctrl-0), remove the song you're on from the queue
+* ctrl-shift-n: create a new playlist
+* ctrl-d: add the song you're on to a playlist
+* ctrl-shift-up/ctrl-shift-down: move the song you're on up or down in a playlist you made
+* delete: when in a playlist you made, remove the song you're on; when on a playlist you made in the playlists tab, delete it
 * ctrl-r: start a radio station from the song you're on (if you have enabled the option to play similar songs when the current song ends, this option does the exact same thing)
 * ctrl-comma: open the settings screen
 
@@ -45,8 +49,11 @@ The following features from the original app do not appear in this version at al
 * support for downloading songs to listen to offline
 * cover art, animations, and other visual effects and features
 * some playback options, such as crossfade
+* "listen together"
 
-The remainder of this file is from the original project.
+The remainder of this file is from the original project. Please remember that some features are different or missing, and that keyboard commands will often be different. I am leaving the text here for completeness and so that the features that do still exist in this fork are described fully.
+
+# Original Readme Starts Here #
   
   <p><strong>YouTube Music in a fast, native desktop app.</strong></p>
   <p>Built in Rust with egui and rodio. No Electron, no browser-based player, and around 130 MB of memory while playing.</p>
