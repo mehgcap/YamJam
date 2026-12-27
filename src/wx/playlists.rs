@@ -36,8 +36,10 @@ pub struct Edits {
     deleted: Vec<(String, Instant)>,
     /// What was saved to the library or subscribed to (`true`), or taken out of it.
     kept: Vec<(Card, bool, Instant)>,
-    /// Songs whose like was taken away.
-    unliked: Vec<(String, Instant)>,
+    /// Songs whose like was taken away, each by all its ids: the song's and its video's.
+    unliked: Vec<(Vec<String>, Instant)>,
+    /// Songs liked, with all their ids.
+    liked: Vec<(Track, Vec<String>, Instant)>,
     /// Playlist, and the song put in it.
     added: Vec<(String, Track, Instant)>,
     /// Playlist, and the entry (`setVideoId`) taken out of it.
@@ -46,6 +48,10 @@ pub struct Edits {
 
 fn bare_card(target: Target, title: &str) -> Card {
     Card { title: title.to_owned(), subtitle: String::new(), thumbs: Vec::new(), target, round: false, links: Vec::new(), album: None }
+}
+
+fn goes_by(track: &Track, ids: &[String]) -> bool {
+    ids.contains(&track.id) || track.stands_for.as_ref().is_some_and(|id| ids.contains(id))
 }
 
 fn card_id(card: &Card) -> Option<&str> {
@@ -65,12 +71,24 @@ impl Edits {
         self.kept.push((bare_card(target, title), on, Instant::now()));
     }
 
-    pub fn liked(&mut self, video_id: &str) {
-        self.unliked.retain(|(id, _)| id != video_id);
+    /// All the ids `track` goes by, its other version's too if that lost its like with it.
+    pub fn liked(&mut self, track: Track) -> Vec<String> {
+        let mut ids: Vec<String> = std::iter::once(track.id.clone()).chain(track.stands_for.clone()).collect();
+        self.unliked.retain(|(gone, _)| {
+            let same = gone.iter().any(|id| ids.contains(id));
+            if same {
+                ids.extend(gone.iter().cloned());
+            }
+            !same
+        });
+        self.liked.retain(|(t, ..)| !goes_by(t, &ids));
+        self.liked.push((track, ids.clone(), Instant::now()));
+        ids
     }
 
-    pub fn unliked(&mut self, video_id: &str) {
-        self.unliked.push((video_id.to_owned(), Instant::now()));
+    pub fn unliked(&mut self, ids: Vec<String>) {
+        self.liked.retain(|(t, ..)| !goes_by(t, &ids));
+        self.unliked.push((ids, Instant::now()));
     }
 
     pub fn renamed(&mut self, id: &str, title: &str) {
@@ -104,6 +122,7 @@ impl Edits {
         self.deleted.retain(|(_, at)| at.elapsed() < LAG);
         self.kept.retain(|(.., at)| at.elapsed() < LAG);
         self.unliked.retain(|(_, at)| at.elapsed() < LAG);
+        self.liked.retain(|(.., at)| at.elapsed() < LAG);
         self.added.retain(|(.., at)| at.elapsed() < LAG);
         self.removed.retain(|(.., at)| at.elapsed() < LAG);
     }
@@ -152,12 +171,22 @@ impl Edits {
             .filter(|i| {
                 let entry = c.set_ids.get(*i).and_then(Option::as_deref);
                 let track = &c.tracks[*i];
-                let unliked = |id: &String| *id == track.id || track.stands_for.as_ref() == Some(id);
                 self.removed.iter().any(|(id, taken, _)| *id == c.id && entry == Some(taken))
-                    || c.id == LIKED && self.unliked.iter().any(|(id, _)| unliked(id))
+                    || c.id == LIKED && self.unliked.iter().any(|(ids, _)| goes_by(track, ids))
             })
             .collect();
         c.remove_rows(&gone);
+        if c.id == LIKED {
+            // The newest go first, wherever an earlier like still has them listed.
+            for (track, ids, _) in &self.liked {
+                let listed: Vec<usize> = (0..c.tracks.len()).filter(|i| goes_by(&c.tracks[*i], ids)).collect();
+                c.remove_rows(&listed);
+                c.set_ids.resize(c.tracks.len(), None);
+                c.tracks.insert(0, track.clone());
+                c.set_ids.insert(0, None);
+                c.count = c.count.map(|n| n + 1);
+            }
+        }
         if !whole {
             return;
         }
@@ -401,8 +430,8 @@ mod tests {
     #[test]
     fn a_song_unliked_here_leaves_liked_music_only() {
         let mut edits = Edits::default();
-        edits.unliked("a");
-        edits.unliked("video");
+        edits.unliked(vec!["a".into()]);
+        edits.unliked(vec!["video".into()]);
         let mut c = list(&["a", "b", "c"]);
         c.tracks[2].stands_for = Some("video".into());
         edits.correct_songs(&mut c, true);
@@ -410,10 +439,30 @@ mod tests {
         c.id = LIKED.into();
         edits.correct_songs(&mut c, true);
         assert_eq!(ids(&c), ["b"]);
-        edits.liked("a");
-        let mut c = Collection { id: LIKED.into(), ..list(&["a", "b"]) };
+    }
+
+    #[test]
+    fn a_song_liked_here_goes_first_in_liked_music() {
+        let liked = |ids: &[&str]| Collection { id: LIKED.into(), ..list(ids) };
+        let mut edits = Edits::default();
+        // Its video lost its like with it, and is the one YouTube Music lists.
+        edits.unliked(vec!["a".into(), "video".into()]);
+        assert_eq!(edits.liked(track("a")), ["a", "a", "video"]);
+        let mut c = liked(&["b", "video"]);
+        edits.correct_songs(&mut c, false);
+        assert_eq!((ids(&c), c.count), (vec!["a", "b"], Some(2)));
+        // Not listed yet, or in the part that comes later, it's there once.
+        let mut c = liked(&["b"]);
+        edits.correct_songs(&mut c, false);
+        append(&mut c, track("a"));
         edits.correct_songs(&mut c, true);
-        assert_eq!(ids(&c), ["a", "b"]);
+        assert_eq!((ids(&c), c.count), (vec!["a", "b"], Some(2)));
+        let mut other = list(&["b"]);
+        edits.correct_songs(&mut other, true);
+        assert_eq!(ids(&other), ["b"]);
+        edits.unliked(vec!["a".into()]);
+        edits.correct_songs(&mut c, true);
+        assert_eq!(ids(&c), ["b"]);
     }
 
     #[test]

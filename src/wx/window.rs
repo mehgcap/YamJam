@@ -404,6 +404,8 @@ struct App {
     rated: HashMap<String, (SongRating, Instant)>,
     /// The song whose rating was asked for, to like it (or not: dislike it).
     rating: Option<(u64, Track, bool)>,
+    /// Songs whose like is on its way.
+    liking: Vec<Track>,
     /// The last link to open, while what it stands for is looked up.
     link: Option<crate::link::Link>,
     /// The playlist a song went to last, where the next choice starts.
@@ -483,7 +485,7 @@ pub fn open(core: Core, original: Original, settings: Settings) {
     let mut app = App {
         backend, audio, responses, events, media, player, unsaved: false, settings, choices, original, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
         tab: Tab::ForYou, logged_in, account: None, name_account: false, channels: None, switching_to: None, accounts_stale: false, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
-        home: Vec::new(), home_pages: 0, home_videos, hl, results: None, library: [None, None, None], subscribing: HashMap::new(), adding: None, sent: Vec::new(), changing: HashMap::new(), edits: Edits::default(), rated: HashMap::new(), rating: None, link: None, last_playlist: None, asks: VecDeque::new(), asking: false,
+        home: Vec::new(), home_pages: 0, home_videos, hl, results: None, library: [None, None, None], subscribing: HashMap::new(), adding: None, sent: Vec::new(), changing: HashMap::new(), edits: Edits::default(), rated: HashMap::new(), rating: None, liking: Vec::new(), link: None, last_playlist: None, asks: VecDeque::new(), asking: false,
         status: String::new(), title: String::new(),
     };
     for tab in Tab::ALL {
@@ -1564,10 +1566,32 @@ impl App {
 
     /// Takes these songs out of Liked Music where it's open.
     fn on_unliked(&mut self, video_ids: impl IntoIterator<Item = String>) {
-        for id in video_ids {
-            self.edits.unliked(&id);
-            self.note_rating(id, SongRating::Indifferent);
+        let ids: Vec<String> = video_ids.into_iter().collect();
+        // None of them went.
+        if ids.is_empty() {
+            return;
         }
+        for id in &ids {
+            self.note_rating(id.clone(), SongRating::Indifferent);
+        }
+        self.edits.unliked(ids);
+        self.correct_liked_music();
+    }
+
+    fn on_liked(&mut self, video_id: String) {
+        if let Some(at) = self.liking.iter().position(|t| t.stands_for.as_ref().unwrap_or(&t.id) == &video_id) {
+            let track = self.liking.remove(at);
+            for id in self.edits.liked(track) {
+                // Its other version may have the like back too: that's asked again.
+                self.rated.remove(&id);
+            }
+            self.correct_liked_music();
+        }
+        self.note_rating(video_id, SongRating::Like);
+    }
+
+    /// Shows Liked Music, where it's open, with the likes changed here.
+    fn correct_liked_music(&mut self) {
         let mut edits = std::mem::take(&mut self.edits);
         let mut tabs = Vec::new();
         for (tab, top, view) in self.open_lists(playlists::LIKED) {
@@ -1612,7 +1636,10 @@ impl App {
                 }
                 None => Req::Like { video_id: t.id, like: false },
             },
-            (true, _) => Req::Like { video_id: t.stands_for.unwrap_or(t.id), like: true },
+            (true, _) => {
+                self.liking.push(t.clone());
+                Req::Like { video_id: t.stands_for.unwrap_or(t.id), like: true }
+            }
             (false, Some(SongRating::Dislike)) => Req::RemoveRating { video_id: t.id, was_disliked: true },
             (false, _) => Req::Dislike { video_id: t.id, skip_generation: None },
         });
@@ -2194,8 +2221,7 @@ impl App {
                 self.say(crate::tr!("status-playlist-move-failed"));
             }
             Resp::Liked { like: true, video_id, .. } => {
-                self.edits.liked(&video_id);
-                self.note_rating(video_id, SongRating::Like);
+                self.on_liked(video_id);
                 self.say(crate::tr!("wx-liked"));
             }
             Resp::Liked { like: false, video_id, other } => {
@@ -2203,7 +2229,10 @@ impl App {
                 self.say(crate::tr!("wx-unliked"));
             }
             // One that was refused, or a song and its video that weren't both taken.
-            Resp::LikedMany { like: true, failed, .. } if !failed.is_empty() => self.say(crate::tr!("wx-like-failed")),
+            Resp::LikedMany { like: true, failed, .. } if !failed.is_empty() => {
+                self.liking.retain(|t| !failed.contains(t.stands_for.as_ref().unwrap_or(&t.id)));
+                self.say(crate::tr!("wx-like-failed"));
+            }
             Resp::LikedMany { like: false, video_ids, failed, others } => {
                 self.on_unliked(video_ids.into_iter().chain(others));
                 self.say(if failed.is_empty() { crate::tr!("wx-unliked") } else { crate::tr!("status-unlike-failed") });
@@ -2396,6 +2425,7 @@ impl App {
         self.subscribing.clear();
         self.rated.clear();
         self.rating = None;
+        self.liking.clear();
         self.link = None;
         self.sent.clear();
         self.changing.clear();
