@@ -993,10 +993,10 @@ impl App {
             Cmd::Previous => self.player.prev(),
             Cmd::Seek(by) => self.player.seek_by(by),
             Cmd::Volume(up) => {
-                let v = self.audio.volume() + if up { VOLUME_STEP } else { -VOLUME_STEP };
+                let v = super::volume_of(self.audio.volume()) + if up { VOLUME_STEP } else { -VOLUME_STEP };
                 // Whole steps, so five down and five up come back to the same place.
                 let v = ((v / VOLUME_STEP).round() * VOLUME_STEP).clamp(0.0, 1.0);
-                self.audio.set_volume(v);
+                self.audio.set_volume(super::volume_gain(v));
                 self.settings.volume = Some(v);
                 self.say(&crate::tr!("wx-volume", percent = (v * 100.0).round() as u32));
             }

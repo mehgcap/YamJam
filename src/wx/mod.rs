@@ -172,6 +172,17 @@ pub fn run() {
     }
 }
 
+/// The gain for a volume. Squared, for even steps to sound even: the original cubes it, which
+/// leaves the lowest third too quiet to hear.
+fn volume_gain(volume: f32) -> f32 {
+    volume.clamp(0.0, 1.0).powi(2)
+}
+
+/// The volume `gain` is for.
+fn volume_of(gain: f32) -> f32 {
+    gain.sqrt()
+}
+
 /// The parts under the interface, and what they say back.
 struct Core {
     backend: Backend,
@@ -183,17 +194,17 @@ struct Core {
 /// Starts them, set up as the original's settings have them.
 fn core(dir: &Path, original: &Original, settings: &Settings) -> anyhow::Result<Core> {
     // The original's volume until one is set here. Saved before its slider was logarithmic,
-    // it moves to where it sounds the same.
-    let theirs = original.get("volume").and_then(|v| v.parse().ok()).unwrap_or(0.8f32);
-    let theirs = if original.get("log_volume").is_none() { theirs.cbrt() } else { theirs };
+    // it's a plain gain. Either way it moves to where it sounds the same.
+    let theirs = original.get("volume").and_then(|v| v.parse().ok()).unwrap_or(0.8f32).clamp(0.0, 1.0);
+    let theirs = if original.get("log_volume") == Some("1") { theirs.powi(3) } else { theirs };
     // Dev hook: YTM_MUTE starts silent.
-    let volume = if std::env::var_os("YTM_MUTE").is_some() { 0.0 } else { settings.volume.unwrap_or(theirs).clamp(0.0, 1.0) };
+    let volume = if std::env::var_os("YTM_MUTE").is_some() { 0.0 } else { settings.volume.map_or(theirs, volume_gain) };
     let choices = settings.choices(original);
     let device = crate::destination::Destination::parse(&choices.device);
     crate::destination::set_allowed(original.on("local_network", false));
 
     let (audio_tx, events) = crossbeam_channel::unbounded();
-    let audio = crate::audio::spawn(volume, original.on("log_volume", true), device, audio_tx, wake);
+    let audio = crate::audio::spawn(volume, false, device, audio_tx, wake);
     audio.set_normalize(choices.normalize(original));
     audio.set_pause_fade(original.on("pause_fade", true));
     audio.set_skip_silence(original.on("skip_silence", false));
@@ -208,4 +219,18 @@ fn core(dir: &Path, original: &Original, settings: &Settings) -> anyhow::Result<
     backend.set_locale(crate::locale::Locale::from_codes(original.get("content_language"), country));
     crate::ytm::set_podcasts(false);
     Ok(Core { backend, audio, responses, events })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_volume_comes_back_from_its_gain() {
+        assert_eq!((volume_gain(0.0), volume_gain(0.5), volume_gain(1.0)), (0.0, 0.25, 1.0));
+        for step in 0..=20u8 {
+            let v = f32::from(step) * 0.05;
+            assert_eq!((volume_of(volume_gain(v)) / 0.05).round(), f32::from(step));
+        }
+    }
 }
