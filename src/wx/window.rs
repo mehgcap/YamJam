@@ -23,7 +23,7 @@ use super::rows::{self, Row};
 use super::settings::{self, Choices};
 use super::{Core, Original, Settings, updates, wake};
 use crate::audio::AudioEvent;
-use crate::backend::{ArtistPage, Backend, Req, Resp, SearchResults, SearchSection};
+use crate::backend::{ArtistPage, Backend, Channels, Req, Resp, SearchResults, SearchSection};
 use crate::lyrics::{LyricsSet, Sync};
 use crate::model::{Link, Shelf, Target, Track};
 use crate::ytm::Scope;
@@ -172,6 +172,8 @@ enum Cmd {
     Shuffle,
     Repeat,
     Lyrics,
+    /// By its place in the account's channels.
+    Channel(usize),
     /// Asked about first (see `sure_to_sign_out`).
     SignOut,
     /// Shown by the menu itself (see `show_settings`).
@@ -181,6 +183,9 @@ enum Cmd {
 
 const FIRST_ID: Id = ID_HIGHEST + 100;
 const FIRST_TAB_ID: Id = FIRST_ID + 100;
+const FIRST_CHANNEL_ID: Id = FIRST_TAB_ID + 100;
+/// The Accounts menu's place in the menu bar.
+const ACCOUNTS_AT: usize = 4;
 
 /// The commands with a menu item, whose place here is their id's.
 const MENU: [Cmd; 27] = [
@@ -218,6 +223,9 @@ fn id_of(cmd: Cmd) -> Id {
 }
 
 fn cmd_of(id: Id) -> Option<Cmd> {
+    if id >= FIRST_CHANNEL_ID {
+        return usize::try_from(id - FIRST_CHANNEL_ID).ok().map(Cmd::Channel);
+    }
     if id >= FIRST_TAB_ID {
         return Tab::ALL.get((id - FIRST_TAB_ID) as usize).map(|t| Cmd::GoTab(*t));
     }
@@ -295,6 +303,12 @@ struct App {
     account: Option<String>,
     /// The account was just signed in to: its name is said when it comes.
     name_account: bool,
+    /// The account's channels, once they're known.
+    channels: Option<Channels>,
+    /// The channel on its way to being used.
+    switching_to: Option<String>,
+    /// The Accounts menu was open when it was to change.
+    accounts_stale: bool,
     signing_in: Arc<AtomicBool>,
     /// Told apart by number, for what fails or comes late.
     loads: HashMap<u64, Load>,
@@ -377,7 +391,7 @@ pub fn open(core: Core, original: Original, settings: Settings) {
     let ids = Tab::ALL.len() as u64;
     let mut app = App {
         backend, audio, responses, events, media, player, unsaved: false, settings, choices, original, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
-        tab: Tab::ForYou, logged_in, account: None, name_account: false, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
+        tab: Tab::ForYou, logged_in, account: None, name_account: false, channels: None, switching_to: None, accounts_stale: false, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
         home: Vec::new(), home_pages: 0, home_videos, hl, results: None, status: String::new(), title: String::new(),
     };
     for tab in Tab::ALL {
@@ -389,10 +403,11 @@ pub fn open(core: Core, original: Original, settings: Settings) {
         app.unsaved = false;
     }
     app.load(Source::Home);
-    app.show_account();
+    app.show_accounts();
     if logged_in {
         app.backend.warm_signed_in();
         app.backend.request(Req::Account);
+        app.backend.request(Req::Channels);
     }
     let look = app.choices.check_updates && updates::due(app.settings.updates_after);
     if look {
@@ -581,7 +596,6 @@ fn menu_bar(settings: &Settings) -> MenuBar {
         menu.append_item(id_of(cmd), &label, "")
     };
     let mut file = Menu::builder();
-    file = item(file, Cmd::SignIn, crate::tr!("wx-sign-in"), "");
     file = item(file, Cmd::Refresh, crate::tr!("wx-refresh"), "F5");
     file = item(file, Cmd::Settings, crate::tr!("wx-settings"), "Ctrl+,");
     let file = file.append_separator().append_item(ID_EXIT, &format!("{}\tAlt+F4", crate::tr!("wx-exit")), "").build();
@@ -638,6 +652,7 @@ fn menu_bar(settings: &Settings) -> MenuBar {
         .append(playback, crate::tr!("wx-menu-playback"))
         .append(row.build(), crate::tr!("wx-menu-item"))
         .append(go.build(), crate::tr!("wx-menu-go"))
+        .append(Menu::builder().build(), crate::tr!("wx-menu-accounts"))
         .append(help, crate::tr!("wx-menu-help"))
         .build()
 }
@@ -719,6 +734,7 @@ impl App {
             Cmd::Refresh => self.refresh(),
             Cmd::SignIn => self.sign_in(),
             Cmd::SignOut => self.backend.request(Req::Logout),
+            Cmd::Channel(at) => self.switch_channel(at),
             Cmd::Settings | Cmd::CheckUpdates => {}
             Cmd::PlayPause => match self.player.toggle() {
                 Some(true) => {}
@@ -1121,25 +1137,68 @@ impl App {
         Some((at * 1000.0) as i32)
     }
 
-    /// The File menu's sign-in commands go by who is signed in.
-    fn show_account(&self) {
-        let Some(bar) = self.frame.get_menu_bar() else { return };
-        if let Some(item) = bar.find_item(id_of(Cmd::SignIn)) {
-            item.set_label(if self.logged_in { crate::tr!("wx-switch-account") } else { crate::tr!("wx-sign-in") });
+    /// The Accounts menu goes by who is signed in, so it's made anew when that changes.
+    fn show_accounts(&mut self) {
+        // Not under the listener's hands: the next tick does it, once the menu is closed.
+        self.accounts_stale = menu_open();
+        if self.accounts_stale {
+            return;
         }
-        let Some(file) = bar.get_menu(0) else { return };
-        let id = id_of(Cmd::SignOut);
-        if file.find_item(id).is_some() {
-            file.delete(id);
+        if let Some(bar) = self.frame.get_menu_bar() {
+            drop(bar.replace(ACCOUNTS_AT, self.accounts_menu(), crate::tr!("wx-menu-accounts")));
         }
+    }
+
+    fn accounts_menu(&self) -> Menu {
+        // A menu takes a lone & for the letter to press.
+        let plain = |name: &str| name.replace('&', "&&");
+        let google = Menu::builder().build();
+        let add = |cmd, label: &str| google.append(id_of(cmd), label, "", ItemKind::Normal);
+        add(Cmd::SignIn, if self.logged_in { crate::tr!("wx-switch-account") } else { crate::tr!("wx-sign-in") });
         if self.logged_in {
-            let label = match &self.account {
-                // A menu takes a lone & for the letter to press.
-                Some(name) => crate::tr!("wx-sign-out-of", name = name.replace('&', "&&")),
-                None => crate::tr!("wx-sign-out-menu").to_owned(),
-            };
-            file.insert(1, id, &label, "", ItemKind::Normal);
+            if let Some(c) = self.channels.as_ref().filter(|c| c.list.len() > 1) {
+                let channels = Menu::builder().build();
+                for (i, channel) in c.list.iter().enumerate() {
+                    let id = FIRST_CHANNEL_ID + i as Id;
+                    channels.append(id, &plain(&channel_label(channel)), "", ItemKind::Radio);
+                    if channel.page_id == c.current {
+                        channels.check_item(id, true);
+                    }
+                }
+                google.append_submenu(channels, crate::tr!("wx-channels"), "");
+            }
+            add(Cmd::SignOut, crate::tr!("wx-sign-out-menu"));
         }
+        let title = match &self.account {
+            _ if !self.logged_in => crate::tr!("wx-google-signed-out").to_owned(),
+            Some(name) => crate::tr!("wx-google-account", name = plain(name)),
+            None => crate::tr!("wx-google-signed-in").to_owned(),
+        };
+        let menu = Menu::builder().build();
+        menu.append_submenu(google, &title, "");
+        menu
+    }
+
+    fn switch_channel(&mut self, at: usize) {
+        let Some(c) = &self.channels else { return };
+        let Some(channel) = c.list.get(at).filter(|to| to.page_id != c.current && self.switching_to.is_none()) else { return };
+        self.switching_to = Some(channel_label(channel));
+        self.backend.request(Req::SwitchChannel { page_id: channel.page_id.clone(), epoch: c.epoch });
+    }
+
+    fn on_switched_channel(&mut self, page_id: Option<String>, epoch: u64, error: Option<String>) {
+        let name = self.switching_to.take().unwrap_or_else(|| crate::tr!("status-another-channel").to_owned());
+        if let Some(e) = error {
+            // The menu has the one picked checked already.
+            self.show_accounts();
+            return self.say(&e);
+        }
+        // It's the same sign-in, with the same channels.
+        let channels = self.channels.take().map(|c| Channels { current: page_id, epoch, ..c });
+        self.start_over(true);
+        self.channels = channels;
+        self.show_accounts();
+        self.say(&crate::tr!("status-switched-channel", name = name));
     }
 
     fn sign_in(&self) {
@@ -1200,6 +1259,9 @@ impl App {
     }
 
     fn tick(&mut self) {
+        if self.accounts_stale {
+            self.show_accounts();
+        }
         // Closing saves it too, with how far into the song it is; this is for when the app
         // doesn't get to.
         if std::mem::take(&mut self.unsaved) {
@@ -1311,12 +1373,17 @@ impl App {
             Resp::PlayQueue { tracks, .. } => self.player.play_all(tracks),
             Resp::Liked { like: true, .. } => self.say(crate::tr!("wx-liked")),
             Resp::LoggedIn(on) => self.on_logged_in(on),
+            Resp::Channels(c) => {
+                self.channels = Some(c);
+                self.show_accounts();
+            }
+            Resp::SwitchedChannel { page_id, epoch, error } => self.on_switched_channel(page_id, epoch, error),
             Resp::Account { name, .. } => {
                 if std::mem::take(&mut self.name_account) && let Some(name) = &name {
                     self.say(&crate::tr!("wx-account", name = name.as_str()));
                 }
                 self.account = name;
-                self.show_account();
+                self.show_accounts();
             }
             Resp::Lyrics { video_id, lyrics, custom, .. } => self.on_lyrics(&video_id, &lyrics, custom),
             Resp::LoadFailed { load, failed } => {
@@ -1423,16 +1490,24 @@ impl App {
         }
     }
 
-    /// Everything shown was the last account's.
     fn on_logged_in(&mut self, on: bool) {
-        self.logged_in = on;
-        self.account = None;
+        self.start_over(on);
         self.name_account = on;
         if on {
+            self.backend.request(Req::Channels);
+        }
+        self.say(if on { crate::tr!("wx-signed-in") } else { crate::tr!("wx-signed-out") });
+    }
+
+    /// Everything shown was the last account's, or its last channel's.
+    fn start_over(&mut self, signed_in: bool) {
+        self.logged_in = signed_in;
+        self.account = None;
+        self.channels = None;
+        if signed_in {
             self.backend.request(Req::Account);
         }
-        self.show_account();
-        self.say(if on { crate::tr!("wx-signed-in") } else { crate::tr!("wx-signed-out") });
+        self.show_accounts();
         self.asked.clear();
         self.loads.clear();
         for tab in Tab::ALL.into_iter().filter(|t| t.source() != Source::None) {
@@ -1442,6 +1517,31 @@ impl App {
         self.load(Source::Home);
         self.load(self.tab.source());
     }
+}
+
+/// A brand channel often has the account's name: the handle, or that there's no channel,
+/// tells them apart.
+fn channel_label(c: &crate::ytm::Channel) -> String {
+    match &c.handle {
+        Some(handle) => format!("{} ({handle})", c.name),
+        None if c.has_channel => c.name.clone(),
+        None => crate::tr!("settings-no-channel", name = c.name.as_str()),
+    }
+}
+
+/// Whether one of the app's menus is open.
+#[cfg(windows)]
+fn menu_open() -> bool {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{GUI_INMENUMODE, GUITHREADINFO, GetGUIThreadInfo};
+    let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: a struct of the size it says, filled in for this thread.
+    unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut info) }.is_ok() && info.flags.contains(GUI_INMENUMODE)
+}
+
+#[cfg(not(windows))]
+fn menu_open() -> bool {
+    false
 }
 
 fn song_by(t: &Track) -> String {
