@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
-use crate::backend::{ArtistPage, Explore, Library, SearchResults, SearchSection};
+use crate::backend::{ArtistPage, Explore, SearchResults, SearchSection};
 use crate::model::{Card, Shelf, ShelfKind, Target, Track};
 
 #[derive(Clone, Debug)]
@@ -233,11 +233,6 @@ pub fn moods(groups: &[crate::ytm::MoodGroup]) -> Vec<Row> {
         section(&mut out, &g.title, g.moods.iter().map(|m| Row::Mood { title: m.title.clone(), params: m.params.clone() }));
     }
     out
-}
-
-/// The library's playlists, albums and artists; `None` for one that didn't load.
-pub fn library(l: &Library) -> [Option<Vec<Row>>; 3] {
-    [(&l.playlists, l.playlists_failed), (&l.albums, l.albums_failed), (&l.artists, l.artists_failed)].map(|(c, failed)| (!failed).then(|| cards(c).collect()))
 }
 
 pub fn tracks(tracks: &[Track]) -> Vec<Row> {

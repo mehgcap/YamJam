@@ -1,5 +1,5 @@
 //! Playlists of the listener's own: the dialogs that make and change them, and the changes
-//! made here lately, which YouTube Music goes on listing without for a few minutes.
+//! made here lately to those and the rest of the library, which YouTube Music goes on listing without for a few minutes.
 
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,9 @@ use crate::model::{Card, Target, Track};
 
 /// How long YouTube Music may go on listing things as they were.
 const LAG: Duration = Duration::from_secs(180);
+
+/// Liked Music.
+pub const LIKED: &str = "LM";
 
 /// Whether a playlist's id is of the kind people make. Ones saved from others have it too.
 pub fn made_by_people(id: &str) -> bool {
@@ -31,10 +34,18 @@ pub struct Edits {
     made: Vec<(Card, Instant)>,
     renamed: Vec<(String, String, Instant)>,
     deleted: Vec<(String, Instant)>,
+    /// What was saved to the library or subscribed to (`true`), or taken out of it.
+    kept: Vec<(Card, bool, Instant)>,
+    /// Songs whose like was taken away.
+    unliked: Vec<(String, Instant)>,
     /// Playlist, and the song put in it.
     added: Vec<(String, Track, Instant)>,
     /// Playlist, and the entry (`setVideoId`) taken out of it.
     removed: Vec<(String, String, Instant)>,
+}
+
+fn bare_card(target: Target, title: &str) -> Card {
+    Card { title: title.to_owned(), subtitle: String::new(), thumbs: Vec::new(), target, round: false, links: Vec::new(), album: None }
 }
 
 fn card_id(card: &Card) -> Option<&str> {
@@ -46,8 +57,20 @@ fn card_id(card: &Card) -> Option<&str> {
 
 impl Edits {
     pub fn made(&mut self, id: &str, title: &str) {
-        let card = Card { title: title.to_owned(), subtitle: String::new(), thumbs: Vec::new(), target: Target::Playlist(id.to_owned()), round: false, links: Vec::new(), album: None };
-        self.made.push((card, Instant::now()));
+        self.made.push((bare_card(Target::Playlist(id.to_owned()), title), Instant::now()));
+    }
+
+    pub fn kept(&mut self, target: Target, title: &str, on: bool) {
+        self.kept.retain(|(c, ..)| c.target != target);
+        self.kept.push((bare_card(target, title), on, Instant::now()));
+    }
+
+    pub fn liked(&mut self, video_id: &str) {
+        self.unliked.retain(|(id, _)| id != video_id);
+    }
+
+    pub fn unliked(&mut self, video_id: &str) {
+        self.unliked.push((video_id.to_owned(), Instant::now()));
     }
 
     pub fn renamed(&mut self, id: &str, title: &str) {
@@ -79,6 +102,8 @@ impl Edits {
         self.made.retain(|(_, at)| at.elapsed() < LAG);
         self.renamed.retain(|(.., at)| at.elapsed() < LAG);
         self.deleted.retain(|(_, at)| at.elapsed() < LAG);
+        self.kept.retain(|(.., at)| at.elapsed() < LAG);
+        self.unliked.retain(|(_, at)| at.elapsed() < LAG);
         self.added.retain(|(.., at)| at.elapsed() < LAG);
         self.removed.retain(|(.., at)| at.elapsed() < LAG);
     }
@@ -101,6 +126,21 @@ impl Edits {
         }
     }
 
+    /// The library's playlists, albums or artists (`of` one of them), with what was saved
+    /// and taken out here.
+    pub fn correct_saved(&mut self, cards: &mut Vec<Card>, of: fn(&Target) -> bool) {
+        self.forget_old();
+        for (card, on, _) in self.kept.iter().filter(|(c, ..)| of(&c.target)) {
+            if !on {
+                cards.retain(|c| c.target != card.target);
+            } else if !cards.iter().any(|c| c.target == card.target) {
+                let own = |c: &Card| card_id(c).is_some_and(|id| !made_by_people(id));
+                let at = cards.iter().position(|c| !own(c)).unwrap_or(cards.len());
+                cards.insert(at, card.clone());
+            }
+        }
+    }
+
     /// A playlist's name and songs, with those put in and taken out here. `whole`: its last ones
     /// are in, so what's missing isn't still to come.
     pub fn correct_songs(&mut self, c: &mut Collection, whole: bool) {
@@ -111,7 +151,10 @@ impl Edits {
         let gone: Vec<usize> = (0..c.tracks.len())
             .filter(|i| {
                 let entry = c.set_ids.get(*i).and_then(Option::as_deref);
+                let track = &c.tracks[*i];
+                let unliked = |id: &String| *id == track.id || track.stands_for.as_ref() == Some(id);
                 self.removed.iter().any(|(id, taken, _)| *id == c.id && entry == Some(taken))
+                    || c.id == LIKED && self.unliked.iter().any(|(id, _)| unliked(id))
             })
             .collect();
         c.remove_rows(&gone);
@@ -226,7 +269,7 @@ pub fn details(parent: &Frame, now: Option<&Details>) -> Option<Details> {
     let privacy = Choice::builder(&panel).with_choices(seen_by.iter().map(|(_, l)| (*l).to_owned()).collect()).build();
     privacy.set_selection(0);
     sizer.add(&privacy, 0, SizerFlag::Expand | SizerFlag::All, 6);
-    let ok = buttons(&panel, &sizer, if now.is_some() { crate::tr!("wx-save") } else { crate::tr!("wx-create") });
+    let ok = buttons(&panel, &sizer, if now.is_some() { crate::tr!("wx-save-changes") } else { crate::tr!("wx-create") });
     finish(&dialog, &panel, sizer);
     name.set_focus();
 
@@ -335,6 +378,42 @@ mod tests {
         edits.deleted("PLold");
         edits.correct_library(&mut cards);
         assert_eq!(titles(&cards), ["Liked"]);
+    }
+
+    #[test]
+    fn an_old_library_has_what_was_saved_and_not_what_was_taken_out() {
+        let albums = |t: &Target| matches!(t, Target::Album(_));
+        let album = |id: &str| Target::Album(id.into());
+        let mut edits = Edits::default();
+        edits.kept(album("new"), "New", true);
+        edits.kept(album("old"), "Old", false);
+        edits.kept(Target::Artist("someone".into()), "Someone", true);
+        let mut cards = vec![bare_card(album("old"), "Old"), bare_card(album("other"), "Other")];
+        edits.correct_saved(&mut cards, albums);
+        let targets = |cards: &[Card]| cards.iter().map(|c| c.target.clone()).collect::<Vec<_>>();
+        assert_eq!(targets(&cards), [album("new"), album("other")]);
+        // Taken out again.
+        edits.kept(album("new"), "New", false);
+        edits.correct_saved(&mut cards, albums);
+        assert_eq!(targets(&cards), [album("other")]);
+    }
+
+    #[test]
+    fn a_song_unliked_here_leaves_liked_music_only() {
+        let mut edits = Edits::default();
+        edits.unliked("a");
+        edits.unliked("video");
+        let mut c = list(&["a", "b", "c"]);
+        c.tracks[2].stands_for = Some("video".into());
+        edits.correct_songs(&mut c, true);
+        assert_eq!(ids(&c), ["a", "b", "c"]);
+        c.id = LIKED.into();
+        edits.correct_songs(&mut c, true);
+        assert_eq!(ids(&c), ["b"]);
+        edits.liked("a");
+        let mut c = Collection { id: LIKED.into(), ..list(&["a", "b"]) };
+        edits.correct_songs(&mut c, true);
+        assert_eq!(ids(&c), ["a", "b"]);
     }
 
     #[test]
