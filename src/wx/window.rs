@@ -12,11 +12,13 @@ use std::time::{Duration, Instant};
 use live_region::{Priority, announce_with_priority, set_live_region};
 use quiet_list::{QuietList, Select};
 use souvlaki::MediaControlEvent;
+use wx_utils::shortcuts::KeyChord;
 use wxdragon::event::WindowEventData;
 use wxdragon::id::ID_EXIT;
 use wxdragon::menus::menu::MenuBuilder;
 use wxdragon::prelude::*;
 
+use super::keys::{self, Keys};
 use super::lyrics::{self, Sheet};
 use super::player::{Note, Player, Repeat, Saved};
 use super::playlists::{self, Details, Edits};
@@ -33,10 +35,10 @@ use crate::ytm::{Duplicates, Scope, SongRating};
 /// Pages of Home asked for: each has a few more shelves.
 const HOME_PAGES: u32 = 6;
 const VOLUME_STEP: f32 = 0.05;
-const SEEK_STEP: i64 = 10;
+pub const SEEK_STEP: i64 = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Tab {
+pub enum Tab {
     ForYou,
     Mixes,
     Suggestions,
@@ -52,12 +54,12 @@ enum Tab {
 
 impl Tab {
     /// In the order of the tabs, and of Ctrl+1 to Ctrl+9 and Ctrl+0. Search has Ctrl+F.
-    const ALL: [Self; 11] =
+    pub const ALL: [Self; 11] =
         [Self::ForYou, Self::Mixes, Self::Suggestions, Self::Explore, Self::Moods, Self::Playlists, Self::Albums, Self::Artists, Self::History, Self::Queue, Self::Search];
     const HOME: [Self; 3] = [Self::ForYou, Self::Mixes, Self::Suggestions];
     const LIBRARY: [Self; 3] = [Self::Playlists, Self::Albums, Self::Artists];
 
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Self::ForYou => crate::tr!("wx-tab-for-you"),
             Self::Mixes => crate::tr!("wx-tab-mixes"),
@@ -192,7 +194,7 @@ struct Page {
 
 /// What the listener asked for, from a menu, a key or a list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Cmd {
+pub enum Cmd {
     Pump,
     Tick,
     TabShown(Tab),
@@ -243,6 +245,8 @@ enum Cmd {
     OpenLink,
     Connect(Service),
     Disconnect(Service),
+    /// Shown by the menu itself (see `show_keys`).
+    Keys,
 }
 
 const FIRST_ID: Id = ID_HIGHEST + 100;
@@ -252,7 +256,7 @@ const FIRST_CHANNEL_ID: Id = FIRST_TAB_ID + 100;
 const ACCOUNTS_AT: usize = 4;
 
 /// The commands with a menu item, whose place here is their id's.
-const MENU: [Cmd; 41] = [
+const MENU: [Cmd; 42] = [
     Cmd::SignIn,
     Cmd::Refresh,
     Cmd::PlayPause,
@@ -294,9 +298,13 @@ const MENU: [Cmd; 41] = [
     Cmd::Disconnect(Service::LastFm),
     Cmd::Connect(Service::ListenBrainz),
     Cmd::Disconnect(Service::ListenBrainz),
+    Cmd::Keys,
 ];
 
 fn id_of(cmd: Cmd) -> Id {
+    if let Cmd::GoTab(tab) = cmd {
+        return FIRST_TAB_ID + tab as Id;
+    }
     MENU.iter().position(|c| *c == cmd).map_or(ID_ANY as Id, |i| FIRST_ID + i as Id)
 }
 
@@ -533,14 +541,7 @@ pub fn open(core: Core, original: Original, settings: Settings) {
         if e.get_id() == ID_EXIT {
             frame.close(false);
         } else if let Some(cmd) = cmd_of(e.get_id()) {
-            // Asked outside of any command, for songs to go on meanwhile.
-            if cmd == Cmd::Settings {
-                show_settings();
-            } else if cmd == Cmd::CheckUpdates {
-                updates::check(&frame, true);
-            } else if cmd != Cmd::SignOut || sure_to_sign_out(&frame) {
-                send(cmd);
-            }
+            choose(&frame, cmd);
         } else {
             e.skip(true);
         }
@@ -583,7 +584,20 @@ pub fn open(core: Core, original: Original, settings: Settings) {
     }
 }
 
-/// The keys a list has besides the menus' own.
+/// Carries out a command from a menu or its key. What some ask first is outside of any
+/// command, for songs to go on meanwhile.
+fn choose(frame: &Frame, cmd: Cmd) {
+    match cmd {
+        Cmd::Settings => show_settings(),
+        Cmd::Keys => show_keys(),
+        Cmd::CheckUpdates => updates::check(frame, true),
+        Cmd::SignOut if !sure_to_sign_out(frame) => {}
+        _ => send(cmd),
+    }
+}
+
+/// The keys a list has: those that never change, and the listener's, of which the menus take
+/// most before a list gets them.
 fn bind_list(list: &QuietList<u64>) {
     list.on_activate(|| send(Cmd::Open));
     list.on_space(|| send(Cmd::PlayPause));
@@ -591,14 +605,17 @@ fn bind_list(list: &QuietList<u64>) {
     list.on_key_down(|event| {
         let WindowEventData::Keyboard(key) = event else { return false };
         let (control, shift, alt) = (key.control_down(), key.shift_down(), key.alt_down());
-        let cmd = match (key.get_key_code().unwrap_or(0), control, shift, alt) {
+        let code = key.get_key_code().unwrap_or(0);
+        if let Some(chord) = KeyChord::from_key_code(code, control, alt, shift)
+            && let Some(shell) = SHELL.with(|s| s.borrow().clone())
+            && let Some((frame, cmd)) = shell.app.try_borrow().ok().and_then(|app| Some((app.frame, app.settings.keys.pressed(&chord)?)))
+        {
+            choose(&frame, cmd);
+            return true;
+        }
+        let cmd = match (code, control, shift, alt) {
             (WXK_RETURN | WXK_NUMPAD_ENTER, false, false, false) => Cmd::Open,
             (WXK_BACK | WXK_ESCAPE, false, false, false) => Cmd::Back,
-            (WXK_DELETE, false, false, false) => Cmd::Remove,
-            (WXK_DOWN, false, true, false) => Cmd::Section(true),
-            (WXK_UP, false, true, false) => Cmd::Section(false),
-            (WXK_RIGHT, true, false, false) => Cmd::Seek(SEEK_STEP),
-            (WXK_LEFT, true, false, false) => Cmd::Seek(-SEEK_STEP),
             _ => return false,
         };
         send(cmd);
@@ -644,7 +661,7 @@ fn name_keep_item() {
     let Some(shell) = SHELL.with(|s| s.borrow().clone()) else { return };
     let Ok(app) = shell.app.try_borrow() else { return };
     if let Some(item) = app.frame.get_menu_bar().and_then(|bar| bar.find_item(id_of(Cmd::Keep))) {
-        item.set_label(app.keep_label());
+        item.set_label(&app.settings.keys.text(Cmd::Keep, app.keep_label()));
     }
 }
 
@@ -714,6 +731,19 @@ fn show_settings() {
         && let Ok(mut app) = shell.app.try_borrow_mut()
     {
         app.choose(chosen);
+    }
+}
+
+fn show_keys() {
+    let Some(shell) = SHELL.with(|s| s.borrow().clone()) else { return };
+    let (frame, now) = {
+        let Ok(app) = shell.app.try_borrow() else { return };
+        (app.frame, app.settings.keys.clone())
+    };
+    if let Some(chosen) = keys::show(&frame, &now)
+        && let Ok(mut app) = shell.app.try_borrow_mut()
+    {
+        app.use_keys(chosen);
     }
 }
 
@@ -789,86 +819,52 @@ fn sure_to_sign_out(frame: &Frame) -> bool {
 }
 
 /// Says what repeats now; the command goes to the next.
-fn repeat_label(repeat: Repeat) -> String {
-    let label = match repeat {
+fn repeat_label(repeat: Repeat) -> &'static str {
+    match repeat {
         Repeat::Off => crate::tr!("wx-repeat-off"),
         Repeat::All => crate::tr!("wx-repeat-all"),
         Repeat::One => crate::tr!("wx-repeat-one"),
-    };
-    format!("{label}\tCtrl+T")
+    }
 }
 
 fn menu_bar(settings: &Settings) -> MenuBar {
-    let item = |menu: MenuBuilder, cmd: Cmd, label: &str, keys: &str| {
-        let label = if keys.is_empty() { label.to_owned() } else { format!("{label}\t{keys}") };
-        menu.append_item(id_of(cmd), &label, "")
-    };
-    let mut file = Menu::builder();
-    file = item(file, Cmd::NewPlaylist, crate::tr!("wx-new-playlist"), "Ctrl+Shift+N");
-    file = item(file, Cmd::OpenLink, crate::tr!("wx-open-link"), "Ctrl+O");
-    file = item(file, Cmd::Refresh, crate::tr!("wx-refresh"), "F5");
-    file = item(file, Cmd::Settings, crate::tr!("wx-settings"), "Ctrl+,");
-    let file = file.append_separator().append_item(ID_EXIT, &format!("{}\tAlt+F4", crate::tr!("wx-exit")), "").build();
+    let keys = &settings.keys;
+    let add = |menu: MenuBuilder, cmds: &[Cmd]| cmds.iter().fold(menu, |menu, cmd| menu.append_item(id_of(*cmd), &keys.item(*cmd), ""));
 
-    let mut playback = Menu::builder();
-    for (cmd, label, keys) in [
-        (Cmd::PlayPause, crate::tr!("wx-play-pause"), "Ctrl+P"),
-        (Cmd::Next, crate::tr!("wx-next"), "Ctrl+N"),
-        (Cmd::Previous, crate::tr!("wx-previous"), "Ctrl+B"),
-        (Cmd::Volume(true), crate::tr!("wx-volume-up"), "Ctrl+Up"),
-        (Cmd::Volume(false), crate::tr!("wx-volume-down"), "Ctrl+Down"),
-        (Cmd::NowPlaying, crate::tr!("wx-now-playing"), "Ctrl+I"),
-        (Cmd::Lyrics, crate::tr!("wx-show-lyrics"), "Ctrl+Y"),
-        (Cmd::LikePlaying, crate::tr!("wx-like-playing"), "Ctrl+L"),
-        (Cmd::DislikePlaying, crate::tr!("wx-dislike-playing"), "Ctrl+Shift+L"),
-    ] {
-        playback = item(playback, cmd, label, keys);
-    }
-    let playback = playback
+    let file = add(Menu::builder(), &[Cmd::NewPlaylist, Cmd::OpenLink, Cmd::Refresh, Cmd::Settings, Cmd::Keys])
         .append_separator()
-        .append_check_item(id_of(Cmd::Shuffle), &format!("{}\tCtrl+S", crate::tr!("wx-shuffle")), "")
-        .append_item(id_of(Cmd::Repeat), &repeat_label(settings.repeat), "")
+        .append_item(ID_EXIT, &format!("{}\tAlt+F4", crate::tr!("wx-exit")), "")
+        .build();
+
+    let playback = [
+        Cmd::PlayPause,
+        Cmd::Next,
+        Cmd::Previous,
+        Cmd::Volume(true),
+        Cmd::Volume(false),
+        Cmd::NowPlaying,
+        Cmd::Lyrics,
+        Cmd::LikePlaying,
+        Cmd::DislikePlaying,
+    ];
+    let playback = add(Menu::builder(), &playback)
         .append_separator()
-        .append_check_item(id_of(Cmd::ToggleAnnounce), crate::tr!("wx-announce"), "")
+        .append_check_item(id_of(Cmd::Shuffle), &keys.item(Cmd::Shuffle), "")
+        .append_item(id_of(Cmd::Repeat), &keys.text(Cmd::Repeat, repeat_label(settings.repeat)), "")
+        .append_separator()
+        .append_check_item(id_of(Cmd::ToggleAnnounce), &keys.item(Cmd::ToggleAnnounce), "")
         .build();
     playback.check_item(id_of(Cmd::Shuffle), settings.shuffle);
     playback.check_item(id_of(Cmd::ToggleAnnounce), settings.announce);
 
-    let mut row = Menu::builder();
-    for (cmd, label, keys) in [
-        (Cmd::Open, crate::tr!("wx-play-or-open"), ""),
-        (Cmd::OpenList, crate::tr!("wx-open-list"), "Ctrl+Enter"),
-        (Cmd::PlayNext, crate::tr!("wx-play-next"), "Ctrl+Shift+Q"),
-        (Cmd::AddQueue, crate::tr!("wx-add-queue"), "Ctrl+Q"),
-        (Cmd::StartRadio, crate::tr!("wx-start-radio"), "Ctrl+R"),
-        (Cmd::Like, crate::tr!("wx-like"), ""),
-        (Cmd::Dislike, crate::tr!("wx-dislike"), ""),
-        (Cmd::Keep, crate::tr!("wx-save"), ""),
-        (Cmd::GoArtist, crate::tr!("wx-go-artist"), ""),
-        (Cmd::GoAlbum, crate::tr!("wx-go-album"), ""),
-    ] {
-        row = item(row, cmd, label, keys);
-    }
-    row = row.append_separator();
-    for (cmd, label, keys) in [
-        (Cmd::AddToPlaylist, crate::tr!("wx-add-playlist"), "Ctrl+D"),
-        (Cmd::Remove, crate::tr!("wx-remove-either"), ""),
-        (Cmd::Move(true), crate::tr!("wx-move-up"), "Ctrl+Shift+Up"),
-        (Cmd::Move(false), crate::tr!("wx-move-down"), "Ctrl+Shift+Down"),
-        (Cmd::EditPlaylist, crate::tr!("wx-edit-playlist"), ""),
-        (Cmd::DeletePlaylist, crate::tr!("wx-delete-playlist"), ""),
-    ] {
-        row = item(row, cmd, label, keys);
-    }
+    let row = Menu::builder().append_item(id_of(Cmd::Open), crate::tr!("wx-play-or-open"), "");
+    let row = add(row, &[Cmd::OpenList, Cmd::PlayNext, Cmd::AddQueue, Cmd::StartRadio, Cmd::Like, Cmd::Dislike, Cmd::Keep, Cmd::GoArtist, Cmd::GoAlbum]);
+    let row = add(row.append_separator(), &[Cmd::AddToPlaylist, Cmd::Remove, Cmd::Move(true), Cmd::Move(false), Cmd::EditPlaylist, Cmd::DeletePlaylist]);
 
-    let mut go = Menu::builder();
-    go = item(go, Cmd::Back, crate::tr!("wx-back"), "Alt+Left");
-    go = item(go, Cmd::Find, crate::tr!("wx-search"), "Ctrl+F").append_separator();
-    for (i, tab) in Tab::ALL.into_iter().enumerate().filter(|(_, t)| *t != Tab::Search) {
-        go = go.append_item(FIRST_TAB_ID + i as Id, &format!("{}\tCtrl+{}", tab.title(), (i + 1) % 10), "");
-    }
+    let tabs: Vec<Cmd> = Tab::ALL.into_iter().filter(|t| *t != Tab::Search).map(Cmd::GoTab).collect();
+    let go = add(add(Menu::builder(), &[Cmd::Back, Cmd::Find]).append_separator(), &tabs);
 
-    let help = item(Menu::builder(), Cmd::CheckUpdates, crate::tr!("wx-check-updates"), "").build();
+    let help = Menu::builder().append_item(id_of(Cmd::CheckUpdates), crate::tr!("wx-check-updates"), "").build();
 
     MenuBar::builder()
         .append(file, crate::tr!("wx-menu-file"))
@@ -987,7 +983,7 @@ impl App {
             Cmd::SignIn => self.sign_in(),
             Cmd::SignOut => self.backend.request(Req::Logout),
             Cmd::Channel(at) => self.switch_channel(at),
-            Cmd::Settings | Cmd::CheckUpdates => {}
+            Cmd::Settings | Cmd::Keys | Cmd::CheckUpdates => {}
             Cmd::PlayPause => match self.player.toggle() {
                 Some(true) => {}
                 Some(false) => self.say(crate::tr!("wx-paused")),
@@ -1025,7 +1021,7 @@ impl App {
                 self.settings.repeat = repeat;
                 self.settings.save(self.backend.data_dir());
                 if let Some(item) = self.frame.get_menu_bar().and_then(|bar| bar.find_item(id_of(Cmd::Repeat))) {
-                    item.set_label(&repeat_label(repeat));
+                    item.set_label(&self.settings.keys.text(Cmd::Repeat, repeat_label(repeat)));
                 }
                 self.say(match repeat {
                     Repeat::Off => crate::tr!("wx-repeats-off"),
@@ -1110,6 +1106,23 @@ impl App {
         self.settings.chosen = Some(new);
         self.settings.save(self.backend.data_dir());
         self.take_notes();
+    }
+
+    fn use_keys(&mut self, keys: Keys) {
+        self.settings.keys = keys;
+        self.settings.save(self.backend.data_dir());
+        let Some(bar) = self.frame.get_menu_bar() else { return };
+        let keys = &self.settings.keys;
+        for cmd in Keys::commands() {
+            // Some have no item.
+            if let Some(item) = bar.find_item(id_of(cmd)) {
+                item.set_label(&match cmd {
+                    Cmd::Repeat => keys.text(cmd, repeat_label(self.player.repeat)),
+                    Cmd::Keep => keys.text(cmd, self.keep_label()),
+                    _ => keys.item(cmd),
+                });
+            }
+        }
     }
 
     fn hides(&self, t: &Track) -> bool {

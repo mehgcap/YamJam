@@ -6,6 +6,7 @@
 //! (see `alone`). It reads the original's settings (`app.ron`) and never writes them: its
 //! own are in `accessible.json`.
 
+mod keys;
 mod links;
 mod lyrics;
 mod player;
@@ -53,11 +54,12 @@ struct Settings {
     chosen: Option<settings::Choices>,
     /// When to look for updates by itself again, in Unix seconds.
     updates_after: u64,
+    keys: keys::Keys,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: None, announce: true, shuffle: false, repeat: player::Repeat::Off, chosen: None, updates_after: 0 }
+        Self { volume: None, announce: true, shuffle: false, repeat: player::Repeat::Off, chosen: None, updates_after: 0, keys: keys::Keys::default() }
     }
 }
 
