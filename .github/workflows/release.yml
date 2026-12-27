@@ -19,13 +19,10 @@ name: Release
 # published as a prerelease, tagged v<version>-nightly.<date>, with
 # the commits since the last release or nightly as its notes. The app's nightly channel
 # reads those; the latest release is never one of them. Only the newest few are kept.
+#
+# In YamJam only by hand: this builds and publishes the original app, and YamJam's releases,
+# tagged v* as well, are made with accessible/release.ps1.
 on:
-  push:
-    tags: ["v*"]
-  schedule:
-    # Off the hour: GitHub delays or drops scheduled runs near it.
-    - cron: "47 23 * * *"
-      timezone: "America/Chicago"
   workflow_dispatch:
     inputs:
       nightly:

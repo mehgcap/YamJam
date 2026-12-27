@@ -6,9 +6,8 @@
 #
 # Before it: put the new version in accessible\version.txt, commit, and push.
 #
-# A release is tagged with its version alone, "1.0.1": tags that start with a "v" set off
-# the original's release workflow. Its files keep their names in every release, as the
-# app's updater looks for them by name.
+# A release is tagged with a "v" and its version, "v1.0.1". Its files keep their names
+# in every release, as the app's updater looks for them by name.
 param(
     # The private key: never in this repository, and nobody else's to have.
     [string]$Key = (Join-Path $HOME '.minisign\minisign2.key'),
@@ -63,11 +62,11 @@ try {
     Assert-Ran "Checking the signature against accessible\update-key.txt"
 
     if ($Draft) {
-        gh release create $version $zip "$zip.minisig" --repo $repo --target (git rev-parse HEAD) --title "YamJam $version" --generate-notes --draft
+        gh release create "v$version" $zip "$zip.minisig" --repo $repo --target (git rev-parse HEAD) --title "YamJam $version" --generate-notes --draft
         Assert-Ran 'Making the draft release'
         Write-Host "Draft made. Write what's new in it and publish it: https://github.com/$repo/releases"
     } else {
-        Write-Host "Version $version is ready. Attach both of these to a release tagged $version`:"
+        Write-Host "Version $version is ready. Attach both of these to a release tagged v$version`:"
         Write-Host "  $zip"
         Write-Host "  $zip.minisig"
     }
