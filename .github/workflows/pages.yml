@@ -17,6 +17,8 @@ concurrency:
 
 jobs:
   deploy:
+    # The original's website, not YamJam's.
+    if: github.repository_owner == 'grapedjuice'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

@@ -1,0 +1,138 @@
+name: YamJam
+
+# Checks YamJam (the interface in src/wx) on every push to main and every pull request.
+# For a version's tag it also builds the download and puts it in a draft release, which only
+# the repository's owners see. accessible/release.ps1 then signs and publishes it: the key
+# isn't here, as whoever got hold of it could send anything to every copy as an update.
+#
+# A new version: change accessible/version.txt and accessible/notes.md, push that, then tag
+# it "v" and the version. Started by hand, this builds the download without a release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: [README.md, docs/readme/**]
+  pull_request:
+    paths-ignore: [README.md, docs/readme/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push replaces a run still going, except for a release.
+concurrency:
+  group: yamjam-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  test:
+    name: Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Only what's downloaded: wxWidgets is built into target, where a cache that's tidied
+      # up would lose parts of it.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-
+
+      - name: Update Rust
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE) { exit 1 }
+          rustup default stable
+          if ($LASTEXITCODE) { exit 1 }
+          rustup component add clippy
+
+      - name: Test
+        run: cargo test --locked --features wx-ui
+
+      # Also when a test failed, so one run shows both.
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets --features wx-ui -- -D warnings
+
+  build:
+    name: Download
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the version and its notes
+        run: ./accessible/notes.ps1 -Tag "$env:TAG" | Out-Host
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-
+
+      - name: Update Rust
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE) { exit 1 }
+          rustup default stable
+
+      - name: Build and pack
+        run: ./accessible/pack.ps1
+
+      # Lets release.ps1 see that a file was built here, from the tagged commit, before
+      # it's signed.
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: target/accessible-release/YamJam.zip
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: YamJam
+          path: target/accessible-release/YamJam.zip
+          if-no-files-found: error
+
+  draft:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [test, build]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: YamJam
+          path: out
+
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ./accessible/notes.ps1 -Tag $env:TAG | Set-Content notes.txt
+          $there = gh release view $env:TAG --json isDraft 2>$null | ConvertFrom-Json
+          if ($there -and -not $there.isDraft) { throw "$env:TAG is published already." }
+          if ($there) {
+              # Run again: its signature would be for the file before.
+              gh release delete $env:TAG --yes
+              if ($LASTEXITCODE) { exit 1 }
+          }
+          gh release create $env:TAG out/YamJam.zip --verify-tag --draft --title "YamJam $($env:TAG.TrimStart('v'))" --notes-file notes.txt
+          if ($LASTEXITCODE) { exit 1 }

@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   labeler:
+    # The original's, not YamJam's (see yamjam.yml).
+    if: github.repository_owner == 'grapedjuice'
     name: Area label coverage
     runs-on: ubuntu-latest
     steps:
@@ -34,6 +36,7 @@ jobs:
       - run: node .github/scripts/check-labeler.cjs
 
   test:
+    if: github.repository_owner == 'grapedjuice'
     strategy:
       fail-fast: false
       matrix:

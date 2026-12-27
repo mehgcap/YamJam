@@ -21,7 +21,7 @@ jobs:
     # After area, whatever its outcome: the labeler writes back the whole list of labels it
     # read when it started, so a size label added while it ran would be dropped.
     needs: area
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.repository_owner == 'grapedjuice' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -38,6 +38,8 @@ jobs:
           script: await require('./.github/scripts/pr-triage.cjs')({ github, context })
 
   area:
+    # The original's labels, which YamJam doesn't have.
+    if: github.repository_owner == 'grapedjuice'
     runs-on: ubuntu-latest
     steps:
       # Its rules come from .github/labeler.yml on main.
