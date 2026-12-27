@@ -192,25 +192,6 @@ impl ShortcutModel for Keys {
 
 /// Shows the dialog that changes them. The new ones, if it was closed with OK.
 pub fn show(parent: &Frame, now: &Keys) -> Option<Keys> {
-    // Its title doesn't name the app, and can't be chosen.
-    #[cfg(windows)]
-    {
-        let frame = parent.get_handle() as isize;
-        wxdragon::call_after(Box::new(move || {
-            use windows::Win32::Foundation::HWND;
-            use windows::Win32::UI::WindowsAndMessaging::{GetLastActivePopup, SetWindowTextW};
-            use windows::core::HSTRING;
-            let title = format!("{} - {}", crate::tr!("wx-title-keys"), crate::tr!("wx-app-name"));
-            let frame = HWND(frame as _);
-            // SAFETY: the app's own window, on the thread it belongs to.
-            unsafe {
-                let dialog = GetLastActivePopup(frame);
-                if dialog != frame {
-                    let _ = SetWindowTextW(dialog, &HSTRING::from(title));
-                }
-            }
-        }));
-    }
     prompt_for_shortcuts(parent, now)
 }
 

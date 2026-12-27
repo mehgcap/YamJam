@@ -68,7 +68,6 @@ wx-link-not-here = YamJam doesn't have listen together or themes, so this link c
 wx-refresh = &Refresh this tab
 wx-settings = Se&ttings…
 wx-keys = &Keyboard shortcuts…
-wx-title-keys = Keyboard shortcuts
 wx-exit = E&xit
 wx-play-pause = &Pause or resume
 wx-next = &Next song

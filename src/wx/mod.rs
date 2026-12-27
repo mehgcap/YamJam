@@ -17,6 +17,7 @@ mod playlists;
 mod rows;
 mod scrobble;
 mod settings;
+mod titles;
 mod updates;
 mod window;
 
@@ -158,6 +159,7 @@ pub fn run() {
     }
     crate::init_logging();
     crate::i18n::init(language);
+    titles::init();
     crate::trim::watch();
     crate::stream::init_dev_hooks();
     crate::dns::init(&dir);

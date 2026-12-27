@@ -9135,6 +9135,7 @@ dependencies = [
  "openh264",
  "openssl",
  "ort",
+ "patois",
  "plist",
  "quiet-list",
  "raw-window-handle",
