@@ -433,6 +433,10 @@ struct App {
     rated: HashMap<String, (SongRating, Instant)>,
     /// The song whose rating was asked for, to like it (or not: dislike it).
     rating: Option<(u64, Track, bool)>,
+    /// What to call the songs being rated, by every id the answer may come with.
+    rating_names: HashMap<String, String>,
+    /// The songs in Liked Music, as far as it's been loaded.
+    listed: Listed,
     /// Songs whose like is on its way.
     liking: Vec<Track>,
     /// The last link to open, while what it stands for is looked up.
@@ -516,7 +520,7 @@ pub fn open(core: Core, original: Original, settings: Settings) {
     let mut app = App {
         scrobbles: Scrobbles::new(&backend), backend, audio, responses, events, media, player, unsaved: false, settings, choices, original, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
         tab: Tab::ForYou, logged_in, account: None, name_account: false, channels: None, switching_to: None, accounts_stale: false, signing_in: Arc::default(), signing_out: false, expired: false, loads: HashMap::new(), ids, asked: Vec::new(),
-        home: Vec::new(), home_pages: 0, home_videos, hl, results: None, library: [None, None, None], subscribing: HashMap::new(), adding: None, sent: Vec::new(), changing: HashMap::new(), edits: Edits::default(), rated: HashMap::new(), rating: None, liking: Vec::new(), link: None, last_playlist: None, asks: VecDeque::new(), asking: false,
+        home: Vec::new(), home_pages: 0, home_videos, hl, results: None, library: [None, None, None], subscribing: HashMap::new(), adding: None, sent: Vec::new(), changing: HashMap::new(), edits: Edits::default(), rated: HashMap::new(), rating: None, rating_names: HashMap::new(), listed: Listed::default(), liking: Vec::new(), link: None, last_playlist: None, asks: VecDeque::new(), asking: false,
         status: String::new(), title: String::new(),
     };
     for tab in Tab::ALL {
@@ -1662,6 +1666,7 @@ impl App {
         for id in &ids {
             self.note_rating(id.clone(), SongRating::Indifferent);
         }
+        self.listed.remove(&ids);
         self.edits.unliked(ids);
         self.correct_liked_music();
     }
@@ -1669,6 +1674,7 @@ impl App {
     fn on_liked(&mut self, video_id: String) {
         if let Some(at) = self.liking.iter().position(|t| t.stands_for.as_ref().unwrap_or(&t.id) == &video_id) {
             let track = self.liking.remove(at);
+            self.listed.add(&track);
             for id in self.edits.liked(track) {
                 // Its other version may have the like back too: that's asked again.
                 self.rated.remove(&id);
@@ -1700,23 +1706,41 @@ impl App {
     /// Likes a song or takes its like away, whichever it doesn't have yet; the same with
     /// `like` off for its dislike.
     fn rate(&mut self, t: Option<Track>, like: bool) {
-        let Some(t) = self.ratable(t) else { return };
+        let Some(mut t) = self.ratable(t) else { return };
+        // Played from elsewhere, a song doesn't say that its like is a video's.
+        if t.stands_for.is_none() {
+            t.stands_for = self.listed.stands_for(&t.id);
+        }
         // The like is the video's the song stands in for.
         let id = if like { t.stands_for.as_ref().unwrap_or(&t.id) } else { &t.id }.clone();
         self.rated.retain(|_, (_, at)| at.elapsed() < playlists::LAG);
-        self.ids += 1;
-        self.rating = Some((self.ids, t, like));
         match self.rated.get(&id) {
-            Some((now, _)) => self.on_rating(self.ids, Some(*now)),
-            None => self.backend.request(Req::SongRating { video_id: id, round: self.ids }),
+            Some((now, _)) => self.rate_from(t, like, Some(*now), false),
+            None => {
+                self.ids += 1;
+                self.rating = Some((self.ids, t, like));
+                self.backend.request(Req::SongRating { video_id: id, round: self.ids });
+            }
         }
     }
 
-    /// The song's rating as it is, for `rate` to go by. Not known, the song is rated.
+    /// The song's rating as YouTube has it, for `rate` to go by.
     fn on_rating(&mut self, round: u64, now: Option<SongRating>) {
         let Some((_, t, like)) = self.rating.take_if(|(asked, ..)| *asked == round) else { return };
-        self.backend.request(match (like, now) {
-            (true, Some(SongRating::Like)) => match t.stands_for {
+        let listed = self.listed.has(&t.id);
+        // Not which song: people post their logs.
+        log::info!("rating read: {now:?}, in Liked Music: {listed}, for a video: {}", t.stands_for.is_some());
+        self.rate_from(t, like, now, listed);
+    }
+
+    fn rate_from(&mut self, t: Track, like: bool, now: Option<SongRating>, listed: bool) {
+        let name = song_by(&t);
+        let Some(on) = turns_on(like, now, listed) else { return self.say(&crate::tr!("wx-rating-unknown", song = name)) };
+        for id in std::iter::once(&t.id).chain(&t.stands_for) {
+            self.rating_names.insert(id.clone(), name.clone());
+        }
+        self.backend.request(match (like, on) {
+            (true, false) => match t.stands_for {
                 Some(video) => {
                     // Its answer may name the song alone.
                     self.rated.remove(&video);
@@ -1724,13 +1748,40 @@ impl App {
                 }
                 None => Req::Like { video_id: t.id, like: false },
             },
-            (true, _) => {
+            (true, true) => {
                 self.liking.push(t.clone());
                 Req::Like { video_id: t.stands_for.unwrap_or(t.id), like: true }
             }
-            (false, Some(SongRating::Dislike)) => Req::RemoveRating { video_id: t.id, was_disliked: true },
-            (false, _) => Req::Dislike { video_id: t.id, skip_generation: None },
+            (false, false) => Req::RemoveRating { video_id: t.id, was_disliked: true },
+            (false, true) => Req::Dislike { video_id: t.id, skip_generation: None },
         });
+    }
+
+    /// Says how rating a song went, once: a song and its video are answered for apart.
+    fn say_rated(&mut self, video_id: &str, text: impl FnOnce(String) -> String) {
+        if let Some(name) = self.rating_names.remove(video_id) {
+            self.rating_names.retain(|_, n| *n != name);
+            self.say(&text(name));
+        }
+    }
+
+    /// Takes note of the songs in Liked Music as they load, whatever they load for.
+    fn note_liked_music(&mut self, resp: &Resp) {
+        let tracks = match resp {
+            Resp::Collection { load, c, .. } if c.id == playlists::LIKED => {
+                self.listed.loads.push(*load);
+                &c.tracks
+            }
+            Resp::CollectionMore { load, tracks, .. } if self.listed.loads.contains(load) => tracks,
+            _ => return,
+        };
+        for t in tracks {
+            // It goes on listing a song for a while after its like was taken away here.
+            let gone = [Some(&t.id), t.stands_for.as_ref()].into_iter().flatten().any(|id| self.rated.get(id).is_some_and(|(r, at)| *r != SongRating::Like && at.elapsed() < playlists::LAG));
+            if !gone {
+                self.listed.add(t);
+            }
+        }
     }
 
     fn note_rating(&mut self, video_id: String, rating: SongRating) {
@@ -2118,6 +2169,7 @@ impl App {
             self.on_media(&ev);
         }
         while let Ok(resp) = self.responses.try_recv() {
+            self.note_liked_music(&resp);
             if let Some(resp) = self.player.on_resp(resp) {
                 self.on_resp(resp);
             }
@@ -2339,34 +2391,38 @@ impl App {
                 self.say(crate::tr!("status-playlist-move-failed"));
             }
             Resp::Liked { like: true, video_id, .. } => {
-                self.on_liked(video_id);
-                self.say(crate::tr!("wx-liked"));
+                self.on_liked(video_id.clone());
+                self.say_rated(&video_id, |song| crate::tr!("wx-liked", song = song));
             }
             Resp::Liked { like: false, video_id, other } => {
-                self.on_unliked([video_id].into_iter().chain(other));
-                self.say(crate::tr!("wx-unliked"));
+                self.on_unliked([video_id.clone()].into_iter().chain(other));
+                self.say_rated(&video_id, |song| crate::tr!("wx-unliked", song = song));
             }
             // One that was refused, or a song and its video that weren't both taken.
             Resp::LikedMany { like: true, failed, .. } if !failed.is_empty() => {
                 self.liking.retain(|t| !failed.contains(t.stands_for.as_ref().unwrap_or(&t.id)));
                 self.say(crate::tr!("wx-like-failed"));
             }
-            Resp::LikedMany { like: false, video_ids, failed, others } => {
+            Resp::LikedMany { like: false, video_ids, others, .. } => {
                 self.on_unliked(video_ids.into_iter().chain(others));
-                self.say(if failed.is_empty() { crate::tr!("wx-unliked") } else { crate::tr!("status-unlike-failed") });
+                self.say(crate::tr!("status-unlike-failed"));
             }
             Resp::Disliked { video_id, ok, .. } => {
                 if ok {
                     self.on_unliked([video_id.clone()]);
-                    self.note_rating(video_id, SongRating::Dislike);
+                    self.note_rating(video_id.clone(), SongRating::Dislike);
+                    self.say_rated(&video_id, |song| crate::tr!("wx-disliked", song = song));
+                } else {
+                    self.say(crate::tr!("status-dislike-failed"));
                 }
-                self.say(if ok { crate::tr!("status-disliked") } else { crate::tr!("status-dislike-failed") });
             }
             Resp::RatingRemoved { video_id, ok, .. } => {
                 if ok {
-                    self.note_rating(video_id, SongRating::Indifferent);
+                    self.note_rating(video_id.clone(), SongRating::Indifferent);
+                    self.say_rated(&video_id, |song| crate::tr!("wx-undisliked", song = song));
+                } else {
+                    self.say(crate::tr!("status-undislike-failed"));
                 }
-                self.say(if ok { crate::tr!("status-undisliked") } else { crate::tr!("status-undislike-failed") });
             }
             Resp::Link { link, found, .. } => self.on_link(&link, found),
             Resp::SongRating { round, rating, .. } => self.on_rating(round, rating),
@@ -2544,6 +2600,8 @@ impl App {
         self.subscribing.clear();
         self.rated.clear();
         self.rating = None;
+        self.rating_names.clear();
+        self.listed = Listed::default();
         self.liking.clear();
         self.link = None;
         self.sent.clear();
@@ -2559,6 +2617,50 @@ impl App {
         if signed_in {
             self.load(Source::Library);
         }
+    }
+}
+
+/// The songs in Liked Music by id, each with the video it stands in for.
+#[derive(Default)]
+struct Listed {
+    songs: HashMap<String, Option<String>>,
+    /// The numbers they load under.
+    loads: Vec<u64>,
+}
+
+impl Listed {
+    fn add(&mut self, t: &Track) {
+        self.songs.insert(t.id.clone(), t.stands_for.clone());
+        // The video itself, played from elsewhere.
+        if let Some(video) = &t.stands_for {
+            self.songs.insert(video.clone(), None);
+        }
+    }
+
+    fn remove(&mut self, ids: &[String]) {
+        self.songs.retain(|id, video| !ids.contains(id) && !video.as_ref().is_some_and(|v| ids.contains(v)));
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.songs.contains_key(id)
+    }
+
+    fn stands_for(&self, id: &str) -> Option<String> {
+        self.songs.get(id).cloned().flatten()
+    }
+}
+
+/// Whether to like the song (`like` off: dislike it), or take that away again. `now` is its
+/// rating as YouTube gives it. A song listed in Liked Music is liked even when that says
+/// nothing, or that it's unrated: the like can be its other version's. `None`: there's no
+/// telling, and liking a song that's liked already would only sound like a change.
+fn turns_on(like: bool, now: Option<SongRating>, listed: bool) -> Option<bool> {
+    match (like, now) {
+        (true, Some(SongRating::Like)) | (false, Some(SongRating::Dislike)) => Some(false),
+        (true, Some(SongRating::Dislike)) | (false, Some(_)) => Some(true),
+        (true, Some(SongRating::Indifferent)) => Some(!listed),
+        (true, None) => listed.then_some(false),
+        (false, None) => listed.then_some(true),
     }
 }
 
@@ -2604,4 +2706,41 @@ fn dialog_open(frame: &Frame) -> bool {
 fn song_by(t: &Track) -> String {
     let artist = t.artist_line();
     if artist.is_empty() { t.title.clone() } else { crate::tr!("wx-song-by", title = t.title.as_str(), artist = artist) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_song_in_liked_music_loses_its_like_whatever_youtube_says_of_it() {
+        for now in [Some(SongRating::Like), Some(SongRating::Indifferent), None] {
+            assert_eq!(turns_on(true, now, true), Some(false), "{now:?}");
+        }
+        assert_eq!(turns_on(true, Some(SongRating::Dislike), true), Some(true));
+        assert_eq!(turns_on(false, None, true), Some(true));
+    }
+
+    #[test]
+    fn a_song_not_known_to_be_rated_goes_by_what_youtube_says() {
+        assert_eq!(turns_on(true, Some(SongRating::Indifferent), false), Some(true));
+        assert_eq!(turns_on(true, Some(SongRating::Like), false), Some(false));
+        assert_eq!(turns_on(false, Some(SongRating::Dislike), false), Some(false));
+        assert_eq!(turns_on(false, Some(SongRating::Like), false), Some(true));
+        assert_eq!((turns_on(true, None, false), turns_on(false, None, false)), (None, None));
+    }
+
+    #[test]
+    fn a_liked_video_and_the_song_it_shows_as_are_one() {
+        let mut listed = Listed::default();
+        let song = Track { id: "song".into(), stands_for: Some("video".into()), ..Default::default() };
+        listed.add(&song);
+        assert!(listed.has("song") && listed.has("video"));
+        assert_eq!((listed.stands_for("song"), listed.stands_for("video")), (Some("video".into()), None));
+        listed.remove(&["video".into()]);
+        assert!(!listed.has("song") && !listed.has("video"));
+        listed.add(&song);
+        listed.remove(&["song".into(), "video".into()]);
+        assert!(listed.songs.is_empty());
+    }
 }

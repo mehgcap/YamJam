@@ -253,9 +253,13 @@ wx-volume = Volume { $percent }%
 wx-queued = Added to the queue
 wx-queued-next = Plays next
 wx-removed = Removed from the queue
-wx-liked = Liked
+# $song: its title and artist.
+wx-liked = Liked { $song }
 wx-like-failed = Couldn't like that song
-wx-unliked = Like removed
+wx-unliked = Like removed from { $song }
+wx-disliked = Disliked { $song }
+wx-undisliked = Dislike removed from { $song }
+wx-rating-unknown = Couldn't tell whether you've liked or disliked { $song }, so nothing was changed. Try again in a moment
 wx-no-song = No song to rate
 wx-select-keepable = Select an album, playlist or artist first
 wx-library-loading = Your library is still loading. Try again in a moment.
