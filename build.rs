@@ -18,7 +18,7 @@ fn main() {
         // sharp text on every display, from the manifest.
         let wx = std::env::var_os("CARGO_FEATURE_WX_UI").is_some();
         let manifest = if wx { MANIFEST.replace("    <windowsSettings>\n", WX_SETTINGS).replace("</assembly>", WX_CONTROLS) } else { MANIFEST.to_owned() };
-        let name = if wx { "Aeri Accessible" } else { "Aeri" };
+        let name = if wx { "YamJam" } else { "Aeri" };
         winresource::WindowsResource::new()
             .set_icon("assets/icon/icon.ico")
             // Windows shows these as the program's name. Unset, they're the package's.

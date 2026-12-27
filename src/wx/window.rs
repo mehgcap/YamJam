@@ -18,6 +18,7 @@ use wxdragon::id::ID_EXIT;
 use wxdragon::menus::menu::MenuBuilder;
 use wxdragon::prelude::*;
 
+use super::about;
 use super::keys::{self, Keys};
 use super::lyrics::{self, Sheet};
 use super::player::{Note, Player, Repeat, Saved};
@@ -245,8 +246,10 @@ pub enum Cmd {
     OpenLink,
     Connect(Service),
     Disconnect(Service),
-    /// Shown by the menu itself (see `show_keys`).
+    /// These are carried out by the menu itself (see `choose`).
     Keys,
+    About,
+    ReportProblem,
 }
 
 const FIRST_ID: Id = ID_HIGHEST + 100;
@@ -256,7 +259,7 @@ const FIRST_CHANNEL_ID: Id = FIRST_TAB_ID + 100;
 const ACCOUNTS_AT: usize = 4;
 
 /// The commands with a menu item, whose place here is their id's.
-const MENU: [Cmd; 42] = [
+const MENU: [Cmd; 44] = [
     Cmd::SignIn,
     Cmd::Refresh,
     Cmd::PlayPause,
@@ -299,6 +302,8 @@ const MENU: [Cmd; 42] = [
     Cmd::Connect(Service::ListenBrainz),
     Cmd::Disconnect(Service::ListenBrainz),
     Cmd::Keys,
+    Cmd::About,
+    Cmd::ReportProblem,
 ];
 
 fn id_of(cmd: Cmd) -> Id {
@@ -591,6 +596,8 @@ fn choose(frame: &Frame, cmd: Cmd) {
         Cmd::Settings => show_settings(),
         Cmd::Keys => show_keys(),
         Cmd::CheckUpdates => updates::check(frame, true),
+        Cmd::About => about::show(frame),
+        Cmd::ReportProblem => about::report_problem(),
         Cmd::SignOut if !sure_to_sign_out(frame) => {}
         _ => send(cmd),
     }
@@ -864,7 +871,12 @@ fn menu_bar(settings: &Settings) -> MenuBar {
     let tabs: Vec<Cmd> = Tab::ALL.into_iter().filter(|t| *t != Tab::Search).map(Cmd::GoTab).collect();
     let go = add(add(Menu::builder(), &[Cmd::Back, Cmd::Find]).append_separator(), &tabs);
 
-    let help = Menu::builder().append_item(id_of(Cmd::CheckUpdates), crate::tr!("wx-check-updates"), "").build();
+    let help = Menu::builder()
+        .append_item(id_of(Cmd::CheckUpdates), crate::tr!("wx-check-updates"), "")
+        .append_item(id_of(Cmd::ReportProblem), crate::tr!("wx-report-problem"), "")
+        .append_separator()
+        .append_item(id_of(Cmd::About), crate::tr!("wx-about"), "")
+        .build();
 
     MenuBar::builder()
         .append(file, crate::tr!("wx-menu-file"))
@@ -983,7 +995,7 @@ impl App {
             Cmd::SignIn => self.sign_in(),
             Cmd::SignOut => self.backend.request(Req::Logout),
             Cmd::Channel(at) => self.switch_channel(at),
-            Cmd::Settings | Cmd::Keys | Cmd::CheckUpdates => {}
+            Cmd::Settings | Cmd::Keys | Cmd::CheckUpdates | Cmd::About | Cmd::ReportProblem => {}
             Cmd::PlayPause => match self.player.toggle() {
                 Some(true) => {}
                 Some(false) => self.say(crate::tr!("wx-paused")),

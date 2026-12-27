@@ -8,11 +8,11 @@ use ship_shape::ui::{self, CheckTrigger};
 use ship_shape::{InstallKind, UpdateChannel, UpdaterConfig};
 use wxdragon::prelude::*;
 
-const REPO: &str = "mehgcap/ytm-rs-accessible";
+const REPO: &str = "mehgcap/YamJam";
 /// What a release's files are named after. Copies out there look for it, so it stays.
-const FILES: &str = "ytm-rs-accessible";
+const FILES: &str = "YamJam";
 /// Its own: the package's is the original's, which its changes are merged with.
-const VERSION: &str = include_str!("../../accessible/version.txt");
+pub const VERSION: &str = include_str!("../../accessible/version.txt");
 /// The public half of the key releases are signed with. Empty, nothing updates.
 const KEY: &str = include_str!("../../accessible/update-key.txt");
 

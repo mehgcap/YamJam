@@ -1,8 +1,8 @@
 # The accessible interface (src/wx).
-wx-app-name = Aeri Accessible
+wx-app-name = YamJam
 wx-title-search = Search results for { $query }
 wx-title-other-running = Close the original first
-wx-other-running = The original Aeri is running with the same account. Two copies running together can sign you out of Google, so close it first, from its tray icon too, and then open Aeri Accessible again.
+wx-other-running = The original Aeri is running with the same account. Two copies running together can sign you out of Google, so close it first, from its tray icon too, and then open YamJam again.
 
 # Tabs
 wx-tab-for-you = For you
@@ -42,7 +42,7 @@ wx-title-connect = Connect { $service }
 wx-connected = { $service } connected as { $name }
 wx-disconnected = { $service } disconnected
 wx-disconnected-by = { $service } no longer accepts your sign-in. Connect it again from the Accounts menu
-wx-lastfm-allow = Opening Last.fm in your browser. Allow Aeri Accessible there
+wx-lastfm-allow = Opening Last.fm in your browser. Allow YamJam there
 wx-listenbrainz-token = User token:
 wx-listenbrainz-page = &Get your token on listenbrainz.org
 wx-listenbrainz-server = Server address, only if it isn't listenbrainz.org:
@@ -56,11 +56,11 @@ wx-open-link = &Open link…
 wx-title-open-link = Open link
 wx-link-field = Link from YouTube, Spotify, Apple Music, Shazam or TikTok:
 wx-open-link-button = Open
-wx-title-link-needed = Not a link Aeri can open
+wx-title-link-needed = Not a link YamJam can open
 wx-link-needed = Paste a link to a song, album, artist or playlist. Spotify and Apple Music links can be to songs or albums.
 wx-opening-link = Opening link
 wx-link-spotify-playlist = Spotify playlists can't be opened here, only songs and albums
-wx-link-not-here = Aeri Accessible doesn't have listen together or themes, so this link can't be opened
+wx-link-not-here = YamJam doesn't have listen together or themes, so this link can't be opened
 wx-refresh = &Refresh this tab
 wx-settings = Se&ttings…
 wx-keys = &Keyboard shortcuts…
@@ -166,7 +166,27 @@ wx-ok = OK
 # Updates
 wx-check-updates = Check for &updates…
 wx-title-updates = Updates
-wx-cant-update = This copy can't update itself. Get the newest version from github.com/mehgcap/ytm-rs-accessible/releases.
+wx-report-problem = &Report a problem on GitHub
+wx-about = &About YamJam…
+wx-title-about = About
+wx-title-startup-error = YamJam couldn't open
+wx-about-label = About this app:
+wx-about-text =
+    YamJam { $version }
+    A YouTube Music player for screen reader users.
+
+    YamJam is built on Aeri (also called ytm-rs) by grapedjuice and its contributors, whose work makes everything here possible. It's a separate app: please report problems with YamJam to YamJam, not to Aeri.
+
+    YamJam: { $home }
+    Aeri: { $original }
+
+    This is free software under the GNU General Public License, version 3 (GPL-3.0), and comes with no warranty. The source code is at the YamJam address above.
+
+    YamJam isn't made or endorsed by YouTube or Google.
+wx-about-home = &YamJam on GitHub
+wx-about-original = Ae&ri on GitHub
+wx-about-close = &Close
+wx-cant-update = This copy can't update itself. Get the newest version from github.com/mehgcap/YamJam/releases.
 
 # Lyrics
 wx-title-lyrics = Lyrics for { $song }

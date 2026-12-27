@@ -1,5 +1,5 @@
-This is the portable Aeri Accessible. While this file sits next to
-ytm-rs-accessible.exe, the app keeps its settings and sign-in in the "data" folder
+This is the portable YamJam. While this file sits next to
+YamJam.exe, the app keeps its settings and sign-in in the "data" folder
 here, and updates itself in this folder.
 
 Keep this file: updates put it back, and without it the app looks for its settings

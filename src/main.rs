@@ -457,7 +457,7 @@ fn show_startup_error(error: &str, background: bool) {
     let log = log_file_path().filter(|path| path.exists());
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
-        .set_title(tr!("window-startup-error-title"))
+        .set_title(if cfg!(feature = "wx-ui") { tr!("wx-title-startup-error") } else { tr!("window-startup-error-title") })
         .set_description(startup_error_description(error, log.as_deref()))
         .set_buttons(rfd::MessageButtons::Ok)
         .show();

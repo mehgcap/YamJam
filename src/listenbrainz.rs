@@ -21,7 +21,7 @@ const VAULT: &str = "listenbrainz";
 #[cfg(not(feature = "wx-ui"))]
 const CLIENT: (&str, &str) = ("Aeri", env!("CARGO_PKG_VERSION"));
 #[cfg(feature = "wx-ui")]
-const CLIENT: (&str, &str) = ("Aeri Accessible", include_str!("../accessible/version.txt").trim_ascii());
+const CLIENT: (&str, &str) = ("YamJam", include_str!("../accessible/version.txt").trim_ascii());
 /// ListenBrainz takes up to 1000 listens per request; this keeps each one small.
 const BATCH: usize = 100;
 

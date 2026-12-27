@@ -32,6 +32,11 @@ const API: &str = "https://lyrics.api.dacubeking.com/";
 const LYRICS_PROXY: &str = "https://lyrics.aerimusic.app/";
 const UNISON_API: &str = "https://unison.betterlyrics.org/lyrics";
 const LRCLIB_SEARCH: &str = "https://lrclib.net/api/search";
+/// Who LRCLIB is told is asking.
+#[cfg(not(feature = "wx-ui"))]
+const LRCLIB_CLIENT: &str = concat!("Aeri/", env!("CARGO_PKG_VERSION"), " (https://github.com/grapedjuice/ytm-rs)");
+#[cfg(feature = "wx-ui")]
+const LRCLIB_CLIENT: &str = "YamJam (https://github.com/mehgcap/YamJam)";
 const NETEASE: &str = "https://music.163.com";
 static NETEASE_ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -919,7 +924,7 @@ impl Client {
             .get(LRCLIB_SEARCH)
             .query(&params)
             // LRCLib asks clients to say who they are.
-            .header(reqwest::header::USER_AGENT, concat!("Aeri/", env!("CARGO_PKG_VERSION"), " (https://github.com/grapedjuice/ytm-rs)"))
+            .header(reqwest::header::USER_AGENT, LRCLIB_CLIENT)
             .timeout(Duration::from_secs(10))
             .send()
             .await?

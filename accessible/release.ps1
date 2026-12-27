@@ -1,4 +1,4 @@
-# Makes a release of Aeri Accessible: builds it, packs the portable download and signs it,
+# Makes a release of YamJam: builds it, packs the portable download and signs it,
 # into target\accessible-release. With GitHub's gh installed, -Draft also puts them in a
 # draft release, to be looked over and published on the website.
 #
@@ -16,8 +16,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-$name = 'ytm-rs-accessible'
-$repo = 'mehgcap/ytm-rs-accessible'
+$name = 'YamJam'
+$repo = 'mehgcap/YamJam'
 
 function Assert-Ran([string]$What) { if ($LASTEXITCODE) { throw "$What failed." } }
 
@@ -62,7 +62,7 @@ try {
     Assert-Ran "Checking the signature against accessible\update-key.txt"
 
     if ($Draft) {
-        gh release create $version $zip "$zip.minisig" --repo $repo --target (git rev-parse HEAD) --title "Aeri Accessible $version" --generate-notes --draft
+        gh release create $version $zip "$zip.minisig" --repo $repo --target (git rev-parse HEAD) --title "YamJam $version" --generate-notes --draft
         Assert-Ran 'Making the draft release'
         Write-Host "Draft made. Write what's new in it and publish it: https://github.com/$repo/releases"
     } else {
