@@ -8,6 +8,7 @@
 
 mod lyrics;
 mod player;
+mod playlists;
 mod rows;
 mod settings;
 mod updates;

@@ -2564,6 +2564,17 @@ pub async fn create_playlist_with(api: &Api, title: &str, video_ids: &[String]) 
     value["playlistId"].as_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("YouTube Music did not return a playlist"))
 }
 
+/// Create a playlist with all that can be said about it in one request.
+#[cfg(feature = "wx-ui")]
+pub async fn create_described_playlist(api: &Api, title: &str, description: &str, privacy: &str, video_ids: &[String]) -> anyhow::Result<String> {
+    let mut body = json!({"title": title, "description": description, "privacyStatus": privacy});
+    if !video_ids.is_empty() {
+        body["videoIds"] = json!(video_ids);
+    }
+    let value = write(api, "playlist/create", body).await?;
+    value["playlistId"].as_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("YouTube Music did not return a playlist"))
+}
+
 /// What an add does with songs the playlist has already.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Duplicates {

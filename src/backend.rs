@@ -181,6 +181,8 @@ pub enum Req {
     Dislike { video_id: String, skip_generation: Option<u64> },
     RemoveRating { video_id: String, was_disliked: bool },
     CreatePlaylist { title: String, video_ids: Vec<String> },
+    #[cfg(feature = "wx-ui")]
+    CreateDescribedPlaylist { title: String, description: String, privacy: &'static str, video_ids: Vec<String> },
     /// `cover`: its picture changed too.
     EditPlaylist { id: String, title: String, description: String, privacy: Option<String>, cover: Option<CoverChange> },
     /// Save one of your playlist's sort orders to it ([`PlaylistSort::actions`]).
@@ -261,6 +263,8 @@ impl Req {
             Req::Dislike { .. } => crate::tr!("ui-dislike-song"),
             Req::RemoveRating { .. } => crate::tr!("backend-rating"),
             Req::CreatePlaylist { .. } => crate::tr!("transfer-create-playlist"),
+            #[cfg(feature = "wx-ui")]
+            Req::CreateDescribedPlaylist { .. } => crate::tr!("transfer-create-playlist"),
             Req::EditPlaylist { .. } => crate::tr!("dialog-edit-playlist"),
             Req::SortPlaylist { .. } => crate::tr!("ui-sort"),
             Req::AddToPlaylist { .. } | Req::PlaylistsWith(_) => crate::tr!("ui-add-playlist"),
@@ -2363,6 +2367,12 @@ impl Backend {
                         [one] => ytm::create_playlist(api, &title, Some(one)).await?,
                         many => ytm::create_playlist_with(api, &title, many).await?,
                     };
+                    note_new_playlist(&self.new_playlists, &id);
+                    Resp::PlaylistCreated { id, title, songs: video_ids.len() }
+                }
+                #[cfg(feature = "wx-ui")]
+                Req::CreateDescribedPlaylist { title, description, privacy, video_ids } => {
+                    let id = ytm::create_described_playlist(api, &title, &description, privacy, &video_ids).await?;
                     note_new_playlist(&self.new_playlists, &id);
                     Resp::PlaylistCreated { id, title, songs: video_ids.len() }
                 }
