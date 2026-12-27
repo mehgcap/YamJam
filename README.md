@@ -1,13 +1,18 @@
 <div align="center">
   <img src="assets/icon/icon.png" alt="Aeri app icon" width="96">
-  # Aeri
+  # YamJam
   
 ## Modifications by Mehgcap
+
+YamJam is built on [Aeri (ytm-rs)](https://github.com/grapedjuice/ytm-rs) by [grapedjuice](https://github.com/grapedjuice), whose work makes everything here possible. You can visit the [Aeri website](https://aerimusic.app/), [support the developer on Ko-fi](https://ko-fi.com/grapedjuice), join the [Aeri Discord](https://discord.gg/wj9ycNgHV6), or take part in the [project discussions](https://github.com/grapedjuice/ytm-rs/discussions).
+
+YamJam is a separate app. Please [report problems with YamJam here](https://github.com/mehgcap/YamJam/issues), not to the Aeri project. Like Aeri, YamJam is licensed under [GPL-3.0](LICENSE).
 
 I forked this project and had Claude make changes. Please note that all modifications to the original project were done by Claude and tested by me. I am a developer, but I didn't code anything in this project myself. I just wanted a fast, accessible, nice desktop experience for Youtube Music, so I found YTM-RS and asked Claude to rework the UI. My contribution was writing this section of the Readme. I did ask Claude for a security audit, making sure the original code doesn't do anything concerning with login credentials, fingerprinting, or other potential issues. It found nothing.
 
 This also meant removing several features that I don't need or can't see. Animations, cover art, lyrics syncing, and a few other things are gone in this version. In return, though, the following improvements were made:
 
+* optimized for screen reader users (tested with NVDA on Windows)
 * more hotkeys
 * simple lists of playlists, songs, stations, suggestions, and the like
 * a tabbed interface with ten tabs (For You, Mixes, Suggestions, and more), where each tab can be jumped to with ctrl-1 through ctrl-0
@@ -29,20 +34,22 @@ The following hotkeys are available within the app. Note that media keys are sup
 * ctrl-i: speak now playing song information
 * ctrl-l: like the song that is currently playing, or remove your like if you already liked it
 * ctrl-shift-l: dislike the song that is currently playing, or remove your dislike
-* ctrl-y: open lyrics for current song
+* ctrl-y: open lyrics for playing song
 * alt-j: when in a lyrics dialog, jump to the line being sung (not all songs support lyric retrieval or syncing)
 * ctrl-s: shuffle current playlist
-* ctrl-t: switch between repeat off, repeat all songs, and repeat current song
+* ctrl-t: switch between repeat off, repeat all songs, and repeat playing song
 * ctrl-q: add the song you're focused on to the end of the queue, which is the list of songs waiting to play
-* ctrl-shift-q: play the song you're on next, right after the current song, then continue with the rest of the queue
+* ctrl-shift-q: play the song you're on next, right after the playing song, then continue with the rest of the queue
 * delete: when in the queue tab (ctrl-0), remove the song you're on from the queue
 * ctrl-o: open a link to a song, album, artist, or playlist on YouTube or YouTube Music, or to a song or album on Spotify, Apple Music, Shazam, or TikTok (you can also paste a link into the search box and press enter)
 * ctrl-shift-n: create a new playlist
 * ctrl-d: add the song you're on to a playlist
 * ctrl-shift-up/ctrl-shift-down: move the song you're on up or down in a playlist you made
 * delete: when in a playlist you made, remove the song you're on; when on a playlist you made in the playlists tab, delete it
-* ctrl-r: start a radio station from the song you're on (if you have enabled the option to play similar songs when the current song ends, this option does the exact same thing)
+* ctrl-r: start a radio station from the song you're on (if you have enabled the option to play similar songs when the playing song ends, this option does the exact same thing)
 * ctrl-comma: open the settings screen
+
+Most of these hotkeys can be changed by opening the file menu and choosing the keyboard shortcuts option. You can't assign arrows to hotkeys, so if you change hotkeys that use arrows, you'll have to reset that function's hotkey to get the arrow back.
 
 The following features from the original app do not appear in this version at all:
 
@@ -52,10 +59,19 @@ The following features from the original app do not appear in this version at al
 * cover art, animations, and other visual effects and features
 * some playback options, such as crossfade
 * "listen together"
+* Last.fm support, as Last.fm would require me to pay monthly to let this app use its API and it's not a feature I need
 
-The remainder of this file is from the original project. Please remember that some features are different or missing, and that keyboard commands will often be different. I am leaving the text here for completeness and so that the features that do still exist in this fork are described fully.
+One feature that exists in the original but was modified is volume adjustment. I found I couldn't hear music at 25%, which seemed like a steep drop. Volume now adjusts in smaller increments, so is audible at lower volumes.
 
-# Original Readme Starts Here #
+Another feature is scrobbling. As mentioned, last.fm support is absent, since letting this app use their API would require a monthly fee and I don't want or need the feature personally. Use of Listenbrainz is still supported, though. Check out [listenbrainz.org](https://www.listenbrainz.org) for more information.
+
+It is important to understand one concept: this app distinguishes between the playing song and the selected song. The playing song is the song you are listening to. Some keys, like ctrl-l to like or ctrl-i to speak information, act on this song and don't care about the song you have arrowed to.
+
+Other keys, like enter or ctrl-shift-q, act on the selected song and ignore the playing song. The selected song is the one you are focused on, not necessarily the one you are listening to. This is usually obvious; you wouldn't queue up the song you're already hearing, so queuing works on songs you are browsing. It matters when liking or disliking a song, though. If you browse to a song and want to like it, you can do so through the dropdown menus. But using the hotkey will like the song that's playing, *not* the one your cursor is on.
+
+The remainder of this file is from the original project. Please remember that some features are different or missing, and that keyboard commands will often be different. I am leaving the text here for completeness and so that the features that do still exist in this fork are described fully. Building may be quite different, as this fork uses several crates with different dependencies. The big one is WX Dragon.
+
+# Original Readme Starts Here
   
   <p><strong>YouTube Music in a fast, native desktop app.</strong></p>
   <p>Built in Rust with egui and rodio. No Electron, no browser-based player, and around 130 MB of memory while playing.</p>
