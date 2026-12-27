@@ -7,6 +7,8 @@
 //! own are in `accessible.json`.
 
 mod about;
+#[cfg(target_os = "linux")]
+mod gtk;
 mod keys;
 mod links;
 mod lyrics;
@@ -110,8 +112,8 @@ fn alone(language: Option<&str>) -> bool {
     false
 }
 
-/// Whether another copy of this interface is running. The name it goes by is held until
-/// this process ends.
+/// Whether another copy of this interface is running. The name or file it goes by is held
+/// until this process ends.
 #[cfg(windows)]
 fn own_copy_running() -> bool {
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
@@ -122,7 +124,13 @@ fn own_copy_running() -> bool {
 
 #[cfg(not(windows))]
 fn own_copy_running() -> bool {
-    false
+    let dir = crate::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let Ok(lock) = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join("accessible.lock")) else { return false };
+    let running = matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+    // Left open on purpose: the lock goes with the process, even one that crashes.
+    std::mem::forget(lock);
+    running
 }
 
 /// Background threads call this when there's something new for the window.

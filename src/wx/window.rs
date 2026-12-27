@@ -469,6 +469,8 @@ pub fn open(core: Core, original: Original, settings: Settings) {
             let label = StaticText::builder(&page).with_label(name).build();
             sizer.add(&label, 0, SizerFlag::All, 4);
             let list = Rc::new(QuietList::new(&page, name));
+            #[cfg(target_os = "linux")]
+            super::gtk::name_list(&*list, name);
             sizer.add(&*list, 1, SizerFlag::Expand | SizerFlag::All, 4);
             page.set_sizer(sizer, true);
             bind_list(&list);
@@ -541,6 +543,18 @@ pub fn open(core: Core, original: Original, settings: Settings) {
             send(Cmd::TabShown(Tab::at(i)));
         }
         e.base.skip(true);
+    });
+    // Windows' own tabs do this by themselves.
+    #[cfg(target_os = "linux")]
+    frame.on_char_hook(move |e| {
+        let WindowEventData::Keyboard(key) = &e else { return };
+        let turn = key.get_key_code() == Some(WXK_TAB) && key.control_down() && !key.alt_down();
+        if turn {
+            let (now, count) = (usize::try_from(notebook.selection()).unwrap_or(0), Tab::ALL.len());
+            let to = if key.shift_down() { now + count - 1 } else { now + 1 } % count;
+            send(Cmd::GoTab(Tab::at(to)));
+        }
+        e.skip(!turn);
     });
     frame.on_menu(move |e| {
         if e.get_id() == ID_EXIT {
@@ -1183,6 +1197,8 @@ impl App {
         };
         let labels = view.keys.iter().copied().zip(view.rows.iter().enumerate().map(label)).collect();
         page.list.set_name(&view.title);
+        #[cfg(target_os = "linux")]
+        super::gtk::name_list(&*page.list, &view.title);
         page.list.update_labelled(labels, select);
     }
 
