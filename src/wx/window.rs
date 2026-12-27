@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use live_region::{Priority, announce_with_priority, set_live_region};
 use quiet_list::{QuietList, Select};
@@ -27,7 +27,7 @@ use crate::audio::AudioEvent;
 use crate::backend::{ArtistPage, Backend, Channels, Collection, PlaylistChange, Req, Resp, SearchResults, SearchSection};
 use crate::lyrics::{LyricsSet, Sync};
 use crate::model::{Card, Link, Shelf, Target, Track};
-use crate::ytm::{Duplicates, Scope};
+use crate::ytm::{Duplicates, Scope, SongRating};
 
 /// Pages of Home asked for: each has a few more shelves.
 const HOME_PAGES: u32 = 6;
@@ -233,9 +233,7 @@ enum Cmd {
     DeletePlaylist,
     /// Save to the library or take out of it; for an artist, subscribe or unsubscribe.
     Keep,
-    Unlike,
     Dislike,
-    UnlikePlaying,
     DislikePlaying,
 }
 
@@ -246,7 +244,7 @@ const FIRST_CHANNEL_ID: Id = FIRST_TAB_ID + 100;
 const ACCOUNTS_AT: usize = 4;
 
 /// The commands with a menu item, whose place here is their id's.
-const MENU: [Cmd; 38] = [
+const MENU: [Cmd; 36] = [
     Cmd::SignIn,
     Cmd::Refresh,
     Cmd::PlayPause,
@@ -281,9 +279,7 @@ const MENU: [Cmd; 38] = [
     Cmd::EditPlaylist,
     Cmd::DeletePlaylist,
     Cmd::Keep,
-    Cmd::Unlike,
     Cmd::Dislike,
-    Cmd::UnlikePlaying,
     Cmd::DislikePlaying,
 ];
 
@@ -400,6 +396,10 @@ struct App {
     /// Playlists' new names and descriptions on their way.
     changing: HashMap<String, Details>,
     edits: Edits,
+    /// Songs rated here lately, which YouTube Music may not say yet, by video id.
+    rated: HashMap<String, (SongRating, Instant)>,
+    /// The song whose rating was asked for, to like it (or not: dislike it).
+    rating: Option<(u64, Track, bool)>,
     /// The playlist a song went to last, where the next choice starts.
     last_playlist: Option<String>,
     /// For `ask` to show, one after another.
@@ -477,7 +477,7 @@ pub fn open(core: Core, original: Original, settings: Settings) {
     let mut app = App {
         backend, audio, responses, events, media, player, unsaved: false, settings, choices, original, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
         tab: Tab::ForYou, logged_in, account: None, name_account: false, channels: None, switching_to: None, accounts_stale: false, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
-        home: Vec::new(), home_pages: 0, home_videos, hl, results: None, library: [None, None, None], subscribing: HashMap::new(), adding: None, sent: Vec::new(), changing: HashMap::new(), edits: Edits::default(), last_playlist: None, asks: VecDeque::new(), asking: false,
+        home: Vec::new(), home_pages: 0, home_videos, hl, results: None, library: [None, None, None], subscribing: HashMap::new(), adding: None, sent: Vec::new(), changing: HashMap::new(), edits: Edits::default(), rated: HashMap::new(), rating: None, last_playlist: None, asks: VecDeque::new(), asking: false,
         status: String::new(), title: String::new(),
     };
     for tab in Tab::ALL {
@@ -659,7 +659,7 @@ fn row_commands(row: &Row, own: Own) -> Vec<(Cmd, &'static str)> {
                 (Cmd::Move(false), crate::tr!("wx-move-down")),
             ]);
         }
-        out.extend([(Cmd::StartRadio, crate::tr!("wx-start-radio")), (Cmd::Like, crate::tr!("wx-like")), (Cmd::Unlike, crate::tr!("wx-unlike")), (Cmd::Dislike, crate::tr!("wx-dislike"))]);
+        out.extend([(Cmd::StartRadio, crate::tr!("wx-start-radio")), (Cmd::Like, crate::tr!("wx-like")), (Cmd::Dislike, crate::tr!("wx-dislike"))]);
         if t.first_artist_id().is_some() {
             out.push((Cmd::GoArtist, crate::tr!("wx-go-artist")));
         }
@@ -797,8 +797,7 @@ fn menu_bar(settings: &Settings) -> MenuBar {
         (Cmd::NowPlaying, crate::tr!("wx-now-playing"), "Ctrl+I"),
         (Cmd::Lyrics, crate::tr!("wx-show-lyrics"), "Ctrl+Y"),
         (Cmd::LikePlaying, crate::tr!("wx-like-playing"), "Ctrl+L"),
-        (Cmd::UnlikePlaying, crate::tr!("wx-unlike-playing"), "Ctrl+Shift+L"),
-        (Cmd::DislikePlaying, crate::tr!("wx-dislike-playing"), ""),
+        (Cmd::DislikePlaying, crate::tr!("wx-dislike-playing"), "Ctrl+Shift+L"),
     ] {
         playback = item(playback, cmd, label, keys);
     }
@@ -820,7 +819,6 @@ fn menu_bar(settings: &Settings) -> MenuBar {
         (Cmd::AddQueue, crate::tr!("wx-add-queue"), "Ctrl+Q"),
         (Cmd::StartRadio, crate::tr!("wx-start-radio"), "Ctrl+R"),
         (Cmd::Like, crate::tr!("wx-like"), ""),
-        (Cmd::Unlike, crate::tr!("wx-unlike"), ""),
         (Cmd::Dislike, crate::tr!("wx-dislike"), ""),
         (Cmd::Keep, crate::tr!("wx-save"), ""),
         (Cmd::GoArtist, crate::tr!("wx-go-artist"), ""),
@@ -918,27 +916,19 @@ impl App {
             }
             Cmd::Like => {
                 let t = self.selected_track();
-                self.like(t);
+                self.rate(t, true);
             }
             Cmd::LikePlaying => {
                 let t = self.player.current().cloned();
-                self.like(t);
-            }
-            Cmd::Unlike => {
-                let t = self.selected_track();
-                self.unlike(t);
-            }
-            Cmd::UnlikePlaying => {
-                let t = self.player.current().cloned();
-                self.unlike(t);
+                self.rate(t, true);
             }
             Cmd::Dislike => {
                 let t = self.selected_track();
-                self.dislike(t);
+                self.rate(t, false);
             }
             Cmd::DislikePlaying => {
                 let t = self.player.current().cloned();
-                self.dislike(t);
+                self.rate(t, false);
             }
             Cmd::Keep => self.keep(),
             Cmd::GoArtist => {
@@ -1506,6 +1496,7 @@ impl App {
     fn on_unliked(&mut self, video_ids: impl IntoIterator<Item = String>) {
         for id in video_ids {
             self.edits.unliked(&id);
+            self.note_rating(id, SongRating::Indifferent);
         }
         let mut edits = std::mem::take(&mut self.edits);
         let mut tabs = Vec::new();
@@ -1524,19 +1515,41 @@ impl App {
         }
     }
 
-    /// Takes a song's like away, or its dislike.
-    fn unlike(&self, t: Option<Track>) {
+    /// Likes a song or takes its like away, whichever it doesn't have yet; the same with
+    /// `like` off for its dislike.
+    fn rate(&mut self, t: Option<Track>, like: bool) {
         let Some(t) = self.ratable(t) else { return };
-        self.backend.request(match t.stands_for {
-            Some(video) => Req::UnlikeBoth { song: t.id, video },
-            None => Req::Like { video_id: t.id, like: false },
+        // The like is the video's the song stands in for.
+        let id = if like { t.stands_for.as_ref().unwrap_or(&t.id) } else { &t.id }.clone();
+        self.rated.retain(|_, (_, at)| at.elapsed() < playlists::LAG);
+        self.ids += 1;
+        self.rating = Some((self.ids, t, like));
+        match self.rated.get(&id) {
+            Some((now, _)) => self.on_rating(self.ids, Some(*now)),
+            None => self.backend.request(Req::SongRating { video_id: id, round: self.ids }),
+        }
+    }
+
+    /// The song's rating as it is, for `rate` to go by. Not known, the song is rated.
+    fn on_rating(&mut self, round: u64, now: Option<SongRating>) {
+        let Some((_, t, like)) = self.rating.take_if(|(asked, ..)| *asked == round) else { return };
+        self.backend.request(match (like, now) {
+            (true, Some(SongRating::Like)) => match t.stands_for {
+                Some(video) => {
+                    // Its answer may name the song alone.
+                    self.rated.remove(&video);
+                    Req::UnlikeBoth { song: t.id, video }
+                }
+                None => Req::Like { video_id: t.id, like: false },
+            },
+            (true, _) => Req::Like { video_id: t.stands_for.unwrap_or(t.id), like: true },
+            (false, Some(SongRating::Dislike)) => Req::RemoveRating { video_id: t.id, was_disliked: true },
+            (false, _) => Req::Dislike { video_id: t.id, skip_generation: None },
         });
     }
 
-    fn dislike(&self, t: Option<Track>) {
-        if let Some(t) = self.ratable(t) {
-            self.backend.request(Req::Dislike { video_id: t.id, skip_generation: None });
-        }
+    fn note_rating(&mut self, video_id: String, rating: SongRating) {
+        self.rated.insert(video_id, (rating, Instant::now()));
     }
 
     fn ratable(&self, t: Option<Track>) -> Option<Track> {
@@ -1777,15 +1790,6 @@ impl App {
             }
             PlaylistChange::Removed => self.reload_library(),
             _ => {}
-        }
-    }
-
-    fn like(&self, t: Option<Track>) {
-        match t {
-            Some(_) if !self.logged_in => self.say(crate::tr!("wx-sign-in-row")),
-            // The like is the video's the song stands in for.
-            Some(t) => self.backend.request(Req::Like { video_id: t.stands_for.unwrap_or(t.id), like: true }),
-            None => self.say(crate::tr!("wx-nothing-playing")),
         }
     }
 
@@ -2119,6 +2123,7 @@ impl App {
             }
             Resp::Liked { like: true, video_id, .. } => {
                 self.edits.liked(&video_id);
+                self.note_rating(video_id, SongRating::Like);
                 self.say(crate::tr!("wx-liked"));
             }
             Resp::Liked { like: false, video_id, other } => {
@@ -2129,14 +2134,22 @@ impl App {
             Resp::LikedMany { like: true, failed, .. } if !failed.is_empty() => self.say(crate::tr!("wx-like-failed")),
             Resp::LikedMany { like: false, video_ids, failed, others } => {
                 self.on_unliked(video_ids.into_iter().chain(others));
-                self.say(if failed.is_empty() { crate::tr!("wx-unliked") } else { crate::tr!("wx-unlike-failed") });
+                self.say(if failed.is_empty() { crate::tr!("wx-unliked") } else { crate::tr!("status-unlike-failed") });
             }
             Resp::Disliked { video_id, ok, .. } => {
                 if ok {
-                    self.on_unliked([video_id]);
+                    self.on_unliked([video_id.clone()]);
+                    self.note_rating(video_id, SongRating::Dislike);
                 }
                 self.say(if ok { crate::tr!("status-disliked") } else { crate::tr!("status-dislike-failed") });
             }
+            Resp::RatingRemoved { video_id, ok, .. } => {
+                if ok {
+                    self.note_rating(video_id, SongRating::Indifferent);
+                }
+                self.say(if ok { crate::tr!("status-undisliked") } else { crate::tr!("status-undislike-failed") });
+            }
+            Resp::SongRating { round, rating, .. } => self.on_rating(round, rating),
             Resp::Subscribed { channel_id, on, ok } => self.on_subscribed(&channel_id, on, ok),
             Resp::PlaylistChanged { id, .. } => {
                 // An album's answer goes by its playlist's id, so the one asked first is it.
@@ -2308,6 +2321,8 @@ impl App {
         (self.adding, self.last_playlist) = (None, None);
         self.library = [None, None, None];
         self.subscribing.clear();
+        self.rated.clear();
+        self.rating = None;
         self.sent.clear();
         self.changing.clear();
         self.asks.clear();

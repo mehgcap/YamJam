@@ -27,7 +27,8 @@ The following hotkeys are available within the app. Note that media keys are sup
 * ctrl-up: volume up
 * ctrl-down: volume down
 * ctrl-i: speak now playing song information
-* ctrl-l: like the song that is currently playing
+* ctrl-l: like the song that is currently playing, or remove your like if you already liked it
+* ctrl-shift-l: dislike the song that is currently playing, or remove your dislike
 * ctrl-y: open lyrics for current song
 * alt-j: when in a lyrics dialog, jump to the line being sung (not all songs support lyric retrieval or syncing)
 * ctrl-s: shuffle current playlist

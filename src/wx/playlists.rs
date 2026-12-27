@@ -9,7 +9,7 @@ use crate::backend::Collection;
 use crate::model::{Card, Target, Track};
 
 /// How long YouTube Music may go on listing things as they were.
-const LAG: Duration = Duration::from_secs(180);
+pub const LAG: Duration = Duration::from_secs(180);
 
 /// Liked Music.
 pub const LIKED: &str = "LM";
