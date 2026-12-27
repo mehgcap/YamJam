@@ -41,13 +41,13 @@ try {
     Assert-Ran 'git fetch'
     if (-not (git branch --remotes --contains HEAD --list 'origin/*')) { throw "The last commit isn't on GitHub yet: push it first." }
 
-    cargo build --release --locked --features wx-ui
+    cargo build --release --locked --features wx-ui --config .cargo/share.toml
     Assert-Ran 'The build'
 
     $out = "$root\target\accessible-release"
     if (Test-Path $out) { Remove-Item -Recurse -Force $out }
     $files = (New-Item -ItemType Directory "$out\files").FullName
-    Copy-Item 'target\release\ytm-rs.exe' "$files\$name.exe"
+    Copy-Item 'target\share\release\ytm-rs.exe' "$files\$name.exe"
     Copy-Item "$PSScriptRoot\portable.txt", 'README.md', 'LICENSE' $files
     # At the top of the zip, not in a folder: an update is unpacked over the app's own.
     $zip = "$out\$name.zip"

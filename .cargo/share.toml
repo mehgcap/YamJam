@@ -1,0 +1,10 @@
+# For versions to share: Microsoft's C++ runtime is built into the program. Otherwise it's
+# only found on PCs where some other program has installed it, and doesn't open on the rest.
+# accessible/release.ps1 uses this. Into target/share/release:
+#   cargo build --release --locked --features wx-ui --config .cargo/share.toml
+[build]
+# Of its own: what's already built for the other runtime can't be mixed in.
+target-dir = "target/share"
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
