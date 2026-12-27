@@ -36,6 +36,7 @@ The following hotkeys are available within the app. Note that media keys are sup
 * ctrl-q: add the song you're focused on to the end of the queue, which is the list of songs waiting to play
 * ctrl-shift-q: play the song you're on next, right after the current song, then continue with the rest of the queue
 * delete: when in the queue tab (ctrl-0), remove the song you're on from the queue
+* ctrl-o: open a link to a song, album, artist, or playlist on YouTube or YouTube Music, or to a song or album on Spotify, Apple Music, Shazam, or TikTok (you can also paste a link into the search box and press enter)
 * ctrl-shift-n: create a new playlist
 * ctrl-d: add the song you're on to a playlist
 * ctrl-shift-up/ctrl-shift-down: move the song you're on up or down in a playlist you made

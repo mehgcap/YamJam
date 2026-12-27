@@ -22,9 +22,9 @@ use super::player::{Note, Player, Repeat, Saved};
 use super::playlists::{self, Details, Edits};
 use super::rows::{self, Row};
 use super::settings::{self, Choices};
-use super::{Core, Original, Settings, updates, wake};
+use super::{Core, Original, Settings, links, updates, wake};
 use crate::audio::AudioEvent;
-use crate::backend::{ArtistPage, Backend, Channels, Collection, PlaylistChange, Req, Resp, SearchResults, SearchSection};
+use crate::backend::{ArtistPage, Backend, Channels, Collection, LinkTo, LinkUse, PlaylistChange, Req, Resp, SearchResults, SearchSection};
 use crate::lyrics::{LyricsSet, Sync};
 use crate::model::{Card, Link, Shelf, Target, Track};
 use crate::ytm::{Duplicates, Scope, SongRating};
@@ -169,6 +169,8 @@ impl View {
 
 /// A dialog for `ask` to show.
 enum Ask {
+    /// Which link to open.
+    Link,
     /// Which playlist the song goes to.
     Add(Track),
     /// For a new playlist, with a song or none.
@@ -235,6 +237,7 @@ enum Cmd {
     Keep,
     Dislike,
     DislikePlaying,
+    OpenLink,
 }
 
 const FIRST_ID: Id = ID_HIGHEST + 100;
@@ -244,7 +247,7 @@ const FIRST_CHANNEL_ID: Id = FIRST_TAB_ID + 100;
 const ACCOUNTS_AT: usize = 4;
 
 /// The commands with a menu item, whose place here is their id's.
-const MENU: [Cmd; 36] = [
+const MENU: [Cmd; 37] = [
     Cmd::SignIn,
     Cmd::Refresh,
     Cmd::PlayPause,
@@ -281,6 +284,7 @@ const MENU: [Cmd; 36] = [
     Cmd::Keep,
     Cmd::Dislike,
     Cmd::DislikePlaying,
+    Cmd::OpenLink,
 ];
 
 fn id_of(cmd: Cmd) -> Id {
@@ -400,6 +404,8 @@ struct App {
     rated: HashMap<String, (SongRating, Instant)>,
     /// The song whose rating was asked for, to like it (or not: dislike it).
     rating: Option<(u64, Track, bool)>,
+    /// The last link to open, while what it stands for is looked up.
+    link: Option<crate::link::Link>,
     /// The playlist a song went to last, where the next choice starts.
     last_playlist: Option<String>,
     /// For `ask` to show, one after another.
@@ -477,7 +483,7 @@ pub fn open(core: Core, original: Original, settings: Settings) {
     let mut app = App {
         backend, audio, responses, events, media, player, unsaved: false, settings, choices, original, lyric_prefs, lyrics_for: None, sheet: None, frame, announcer, notebook, field, pages,
         tab: Tab::ForYou, logged_in, account: None, name_account: false, channels: None, switching_to: None, accounts_stale: false, signing_in: Arc::default(), loads: HashMap::new(), ids, asked: Vec::new(),
-        home: Vec::new(), home_pages: 0, home_videos, hl, results: None, library: [None, None, None], subscribing: HashMap::new(), adding: None, sent: Vec::new(), changing: HashMap::new(), edits: Edits::default(), rated: HashMap::new(), rating: None, last_playlist: None, asks: VecDeque::new(), asking: false,
+        home: Vec::new(), home_pages: 0, home_videos, hl, results: None, library: [None, None, None], subscribing: HashMap::new(), adding: None, sent: Vec::new(), changing: HashMap::new(), edits: Edits::default(), rated: HashMap::new(), rating: None, link: None, last_playlist: None, asks: VecDeque::new(), asking: false,
         status: String::new(), title: String::new(),
     };
     for tab in Tab::ALL {
@@ -731,6 +737,7 @@ fn ask() {
                     None => {}
                 }
             }
+            Ask::Link => then = links::pick(&frame).map(|link| Box::new(move |app: &mut App| app.open_link(link)) as Then),
             Ask::New(track) => then = make(track),
             Ask::Edit { id, now } => {
                 if let Some(d) = playlists::details(&frame, Some(&now)).filter(|d| *d != now) {
@@ -783,6 +790,7 @@ fn menu_bar(settings: &Settings) -> MenuBar {
     };
     let mut file = Menu::builder();
     file = item(file, Cmd::NewPlaylist, crate::tr!("wx-new-playlist"), "Ctrl+Shift+N");
+    file = item(file, Cmd::OpenLink, crate::tr!("wx-open-link"), "Ctrl+O");
     file = item(file, Cmd::Refresh, crate::tr!("wx-refresh"), "F5");
     file = item(file, Cmd::Settings, crate::tr!("wx-settings"), "Ctrl+,");
     let file = file.append_separator().append_item(ID_EXIT, &format!("{}\tAlt+F4", crate::tr!("wx-exit")), "").build();
@@ -882,6 +890,7 @@ impl App {
                 self.field.select_all();
             }
             Cmd::SearchNow => self.search(),
+            Cmd::OpenLink => self.ask(Ask::Link),
             Cmd::Open => self.open_row(),
             Cmd::OpenList => self.open_list(),
             Cmd::PlayNext | Cmd::AddQueue => {
@@ -1236,6 +1245,9 @@ impl App {
         if query.is_empty() {
             return;
         }
+        if let Some(link) = crate::link::parse(&query) {
+            return self.open_link(link);
+        }
         // The results take the place of anything opened from the last ones.
         self.pages[Tab::Search as usize].views.truncate(1);
         self.results = None;
@@ -1284,8 +1296,12 @@ impl App {
 
     fn open_target(&mut self, target: &Target, title: &str) {
         self.say(&crate::tr!("wx-opening", title = title));
+        self.load_target(target.clone());
+    }
+
+    fn load_target(&mut self, target: Target) {
         let tab = self.tab;
-        match target.clone() {
+        match target {
             Target::Album(id) => {
                 let load = self.new_load(Load::Collection(tab));
                 self.backend.request_load(Req::Album { id, load }, load);
@@ -1300,6 +1316,60 @@ impl App {
             }
             Target::Song(t) => self.player.play(vec![t], 0),
         }
+    }
+
+    /// Plays the song a link is to, or opens its page.
+    fn open_link(&mut self, link: crate::link::Link) {
+        use crate::link::Link as To;
+        // Only the last one is wanted.
+        self.link = None;
+        match &link {
+            To::Page(target) => return self.open_linked(target.clone()),
+            To::Jam(_) | To::Theme(_) => return self.say(crate::tr!("wx-link-not-here")),
+            To::SpotifyPlaylist(_) => return self.say(crate::tr!("wx-link-spotify-playlist")),
+            // Asking the other service and searching takes a few seconds.
+            To::Elsewhere(item) if item.album() => self.say(crate::tr!("link-finding-album")),
+            To::Elsewhere(_) => self.say(crate::tr!("link-finding-song")),
+            To::Song { .. } | To::Resolve(_) | To::SongArtist { .. } => self.say(crate::tr!("wx-opening-link")),
+        }
+        self.link = Some(link.clone());
+        self.backend.request(Req::Link { link, to: LinkUse::Open });
+    }
+
+    fn on_link(&mut self, link: &crate::link::Link, found: Result<LinkTo, String>) {
+        if self.link.take_if(|l| l == link).is_none() {
+            return;
+        }
+        let from = match link {
+            crate::link::Link::Song { start: Some(s), .. } => Duration::from_secs((*s).into()),
+            _ => Duration::ZERO,
+        };
+        match found {
+            Err(e) => self.say(&e),
+            Ok(LinkTo::Page(target)) => self.open_linked(target),
+            Ok(LinkTo::Song(t)) => self.player.play_from(vec![t], 0, from),
+            Ok(LinkTo::InList(_, tracks, at)) => self.player.play_from(tracks, at, from),
+            Ok(LinkTo::Search(query)) => {
+                self.show_search();
+                self.field.set_value(&query);
+                self.search();
+                self.say(crate::tr!("link-search-instead"));
+            }
+            Ok(LinkTo::Transfer(_)) => self.say(crate::tr!("wx-link-spotify-playlist")),
+        }
+    }
+
+    /// Opens a link's page in the Search tab, as something looked for.
+    fn open_linked(&mut self, target: Target) {
+        self.say(crate::tr!("wx-opening-link"));
+        self.show_search();
+        self.load_target(target);
+    }
+
+    fn show_search(&mut self) {
+        self.notebook.set_selection(Tab::Search as usize);
+        self.tab = Tab::Search;
+        self.pages[Tab::Search as usize].list.set_focus();
     }
 
     /// Shows the selected album's or playlist's songs, which Enter plays; on a song, plays
@@ -1917,12 +1987,14 @@ impl App {
                 self.on_resp(resp);
             }
         }
-        if crate::deeplink::take_show() {
+        let links = crate::deeplink::take();
+        if crate::deeplink::take_show() || !links.is_empty() {
             self.frame.iconize(false);
             self.frame.raise();
         }
-        // Links go to the original; one handed over here only brings up the window.
-        drop(crate::deeplink::take());
+        for link in links {
+            self.open_link(link);
+        }
     }
 
     fn on_media(&mut self, ev: &MediaControlEvent) {
@@ -2149,6 +2221,7 @@ impl App {
                 }
                 self.say(if ok { crate::tr!("status-undisliked") } else { crate::tr!("status-undislike-failed") });
             }
+            Resp::Link { link, found, .. } => self.on_link(&link, found),
             Resp::SongRating { round, rating, .. } => self.on_rating(round, rating),
             Resp::Subscribed { channel_id, on, ok } => self.on_subscribed(&channel_id, on, ok),
             Resp::PlaylistChanged { id, .. } => {
@@ -2323,6 +2396,7 @@ impl App {
         self.subscribing.clear();
         self.rated.clear();
         self.rating = None;
+        self.link = None;
         self.sent.clear();
         self.changing.clear();
         self.asks.clear();

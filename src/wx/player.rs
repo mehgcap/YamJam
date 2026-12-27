@@ -313,18 +313,27 @@ impl Player {
     /// listener added.
     pub fn play(&mut self, tracks: Vec<Track>, at: usize) {
         if at < tracks.len() {
-            self.play_list(tracks, Some(at));
+            self.play_list(tracks, Some(at), Duration::ZERO);
+        }
+    }
+
+    /// The same, but the first song starts at `from`.
+    pub fn play_from(&mut self, tracks: Vec<Track>, at: usize, from: Duration) {
+        if at < tracks.len() {
+            self.play_list(tracks, Some(at), from);
         }
     }
 
     /// Play all of `tracks`: from the first, or shuffled from any.
     pub fn play_all(&mut self, tracks: Vec<Track>) {
         if !tracks.is_empty() {
-            self.play_list(tracks, None);
+            self.play_list(tracks, None, Duration::ZERO);
         }
     }
 
-    fn play_list(&mut self, tracks: Vec<Track>, at: Option<usize>) {
+    fn play_list(&mut self, tracks: Vec<Track>, at: Option<usize>, from: Duration) {
+        // Hidden, it gives way to another, which starts at its start.
+        let hidden = at.is_some_and(|at| self.hides(&tracks[at]));
         let (tracks, at) = if self.hide_explicit { clean(tracks, at) } else { (tracks, at) };
         if tracks.is_empty() {
             return self.notes.push(Note::Say(crate::tr!("status-no-clean-tracks").to_owned()));
@@ -335,7 +344,8 @@ impl Player {
         self.index = Some(at);
         self.radio_pending = None;
         self.station = false;
-        self.play_current();
+        let past_end = self.current().and_then(|t| t.duration).is_some_and(|d| from.as_secs() >= u64::from(d));
+        self.play_current_from(if hidden || past_end { Duration::ZERO } else { from });
     }
 
     /// Play `track`, and songs like it. They're asked for here, as at the queue's end they
@@ -441,7 +451,7 @@ impl Player {
     pub fn enqueue(&mut self, track: Track, next: bool) -> bool {
         let hidden = self.hides(&track);
         let Some(index) = self.index.filter(|_| !hidden) else {
-            self.play_list(vec![track], Some(0));
+            self.play_list(vec![track], Some(0), Duration::ZERO);
             return !hidden;
         };
         let entry = self.entry(track, Origin::Added);
@@ -467,9 +477,13 @@ impl Player {
     }
 
     fn play_current(&mut self) {
+        self.play_current_from(Duration::ZERO);
+    }
+
+    fn play_current_from(&mut self, from: Duration) {
         self.recoveries = 0;
         self.again = false;
-        self.start(Duration::ZERO, true);
+        self.start(from, true);
     }
 
     /// `report`: it's a new play for the account's history, not one picked up again.

@@ -187,7 +187,7 @@ pub fn place(tracks: &[Track], hide_explicit: bool, row: usize) -> Option<usize>
     tracks.iter().enumerate().filter(|(_, t)| !(hide_explicit && t.explicit)).nth(row).map(|(i, _)| i)
 }
 
-fn buttons(panel: &Panel, sizer: &BoxSizer, ok: &str) -> Button {
+pub fn buttons(panel: &Panel, sizer: &BoxSizer, ok: &str) -> Button {
     let ok = Button::builder(panel).with_id(ID_OK).with_label(ok).build();
     let cancel = Button::builder(panel).with_id(ID_CANCEL).with_label(crate::tr!("wx-cancel")).build();
     ok.set_default();
@@ -198,7 +198,7 @@ fn buttons(panel: &Panel, sizer: &BoxSizer, ok: &str) -> Button {
     ok
 }
 
-fn finish(dialog: &Dialog, panel: &Panel, sizer: BoxSizer) {
+pub fn finish(dialog: &Dialog, panel: &Panel, sizer: BoxSizer) {
     panel.set_sizer(sizer, true);
     let outer = BoxSizer::builder(Orientation::Vertical).build();
     outer.add(panel, 1, SizerFlag::Expand | SizerFlag::All, 6);
@@ -208,7 +208,7 @@ fn finish(dialog: &Dialog, panel: &Panel, sizer: BoxSizer) {
     dialog.centre();
 }
 
-fn titled(title: &str) -> String {
+pub fn titled(title: &str) -> String {
     format!("{title} - {}", crate::tr!("wx-app-name"))
 }
 

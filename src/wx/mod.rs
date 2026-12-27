@@ -6,6 +6,7 @@
 //! (see `alone`). It reads the original's settings (`app.ron`) and never writes them: its
 //! own are in `accessible.json`.
 
+mod links;
 mod lyrics;
 mod player;
 mod playlists;
@@ -86,6 +87,10 @@ impl Settings {
 /// original, which has to be closed first, this says so.
 fn alone(language: Option<&str>) -> bool {
     let own_running = own_copy_running();
+    // A link this was started with is for the copy that's running.
+    if own_running && let Some((_, link)) = crate::deeplink::from_args() {
+        crate::deeplink::forward_to_running(&link);
+    }
     if !crate::deeplink::forward_show() {
         return true;
     }
@@ -136,6 +141,9 @@ pub fn run() {
     if !alone(language) {
         return;
     }
+    if let Some((link, _)) = crate::deeplink::from_args() {
+        crate::deeplink::push(link);
+    }
     crate::init_logging();
     crate::i18n::init(language);
     crate::trim::watch();
@@ -145,7 +153,11 @@ pub fn run() {
     crate::deeplink::listen(wake);
     let settings = Settings::load(&dir);
     let started = wxdragon::main(move |_| match core(&dir, &original, &settings) {
-        Ok(core) => window::open(core, original, settings),
+        Ok(core) => {
+            window::open(core, original, settings);
+            // For the link it was started with.
+            wake();
+        }
         Err(e) => {
             log::error!("failed to start: {e:#}");
             crate::show_startup_error(&format!("{e:#}"), false);
