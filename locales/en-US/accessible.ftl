@@ -142,7 +142,31 @@ wx-delete = Delete
 wx-title-twice = Already in the playlist
 wx-twice-body = “{ $song }” is already in “{ $title }”. Add it again?
 wx-add-anyway = Add again
-wx-select-song = Select a song first
+# For a command that takes a song, used on something else. $kind: album, playlist, artist or other.
+wx-only-songs-playlist = { $kind ->
+    [album] Albums can't be added to a playlist, only songs
+    [playlist] Playlists can't be added to a playlist, only songs
+    [artist] Artists can't be added to a playlist, only songs
+   *[other] Select a song first
+}
+wx-only-songs-queue = { $kind ->
+    [album] Albums can't be added to the queue, only songs
+    [playlist] Playlists can't be added to the queue, only songs
+    [artist] Artists can't be added to the queue, only songs
+   *[other] Select a song first
+}
+wx-only-songs-radio = { $kind ->
+    [album] Albums can't start a radio here, only songs
+    [playlist] Playlists can't start a radio here, only songs
+    [artist] Artists can't start a radio here, only songs
+   *[other] Select a song first
+}
+wx-only-songs-rate = { $kind ->
+    [album] Albums can't be liked or disliked, only songs
+    [playlist] Playlists can't be liked or disliked, only songs
+    [artist] Artists can't be liked or disliked, only songs
+   *[other] Select a song first
+}
 wx-select-playlist = Select one of your playlists first
 wx-not-yours = { $title } belongs to someone else, so it can't be changed
 wx-not-in-yours = This only works on songs in a playlist you made

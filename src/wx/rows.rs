@@ -49,6 +49,16 @@ impl Row {
         }
     }
 
+    /// What it is, for a message (`$kind`) that it's not a song.
+    pub fn kind(&self) -> &'static str {
+        match self.opens() {
+            Some((Target::Album(_), _)) => "album",
+            Some((Target::Playlist(_), _)) => "playlist",
+            Some((Target::Artist(_), _)) => "artist",
+            _ => "other",
+        }
+    }
+
     /// The album, playlist or artist it opens.
     pub fn opens(&self) -> Option<(&Target, &str)> {
         match self {
@@ -331,6 +341,15 @@ mod tests {
         assert_eq!(card_label(&card("Homogenic", "Album • Björk", Target::Album("a".into()))), "Homogenic, Album, Björk");
         assert_eq!(card_label(&card("Hunter", "Single • Björk", Target::Album("a".into()))), "Hunter, Single, Björk");
         assert_eq!(card_label(&card("My Mix 1", "Björk, Portishead", Target::Playlist("p".into()))), "My Mix 1, Björk, Portishead, playlist");
+    }
+
+    #[test]
+    fn a_command_for_songs_says_what_it_was_used_on() {
+        crate::i18n::init(Some("en-US"));
+        let told = |row: Row| crate::tr!("wx-only-songs-playlist", kind = row.kind());
+        assert_eq!(told(Row::Card(card("Homogenic", "", Target::Album("a".into())))), "Albums can't be added to a playlist, only songs");
+        assert_eq!(told(Row::Card(card("Björk", "", Target::Artist("b".into())))), "Artists can't be added to a playlist, only songs");
+        assert_eq!(told(Row::Heading("Songs".into())), "Select a song first");
     }
 
     #[test]

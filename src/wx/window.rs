@@ -971,6 +971,8 @@ impl App {
                     if self.player.enqueue(t, next) {
                         self.say(if next { crate::tr!("wx-queued-next") } else { crate::tr!("wx-queued") });
                     }
+                } else {
+                    self.say(&crate::tr!("wx-only-songs-queue", kind = self.selected_kind()));
                 }
             }
             Cmd::Remove => {
@@ -993,19 +995,17 @@ impl App {
             Cmd::StartRadio => {
                 if let Some(t) = self.selected_track() {
                     self.player.play_radio(t);
+                } else {
+                    self.say(&crate::tr!("wx-only-songs-radio", kind = self.selected_kind()));
                 }
             }
-            Cmd::Like => {
-                let t = self.selected_track();
-                self.rate(t, true);
-            }
+            Cmd::Like | Cmd::Dislike => match self.selected_track() {
+                None => self.say(&crate::tr!("wx-only-songs-rate", kind = self.selected_kind())),
+                t => self.rate(t, cmd == Cmd::Like),
+            },
             Cmd::LikePlaying => {
                 let t = self.player.current().cloned();
                 self.rate(t, true);
-            }
-            Cmd::Dislike => {
-                let t = self.selected_track();
-                self.rate(t, false);
             }
             Cmd::DislikePlaying => {
                 let t = self.player.current().cloned();
@@ -1203,6 +1203,10 @@ impl App {
 
     fn selected_track(&self) -> Option<Track> {
         self.selected_row()?.track()
+    }
+
+    fn selected_kind(&self) -> &'static str {
+        self.selected_row().map_or("other", Row::kind)
     }
 
     /// Shows a tab's newest page as its rows are now.
@@ -1802,7 +1806,9 @@ impl App {
         if !self.logged_in {
             return self.say(crate::tr!("status-sign-in-edit"));
         }
-        let Some(track) = self.selected_track() else { return self.say(crate::tr!("wx-select-song")) };
+        let Some(track) = self.selected_track() else {
+            return self.say(&crate::tr!("wx-only-songs-playlist", kind = self.selected_kind()));
+        };
         if self.library[0].is_some() {
             return self.ask(Ask::Add(track));
         }
