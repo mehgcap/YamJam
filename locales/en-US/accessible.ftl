@@ -156,9 +156,9 @@ wx-only-songs-queue = { $kind ->
    *[other] Select a song first
 }
 wx-only-songs-radio = { $kind ->
-    [album] Albums can't start a radio here, only songs
-    [playlist] Playlists can't start a radio here, only songs
-    [artist] Artists can't start a radio here, only songs
+    [album] You can't start a radio station from an album, only from a song
+    [playlist] You can't start a radio station from a playlist, only from a song
+    [artist] You can't start a radio station from an artist, only from a song
    *[other] Select a song first
 }
 wx-only-songs-rate = { $kind ->
