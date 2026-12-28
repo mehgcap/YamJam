@@ -469,6 +469,27 @@ impl Player {
         true
     }
 
+    /// The same for a whole list, in its order: how many of its songs were queued.
+    pub fn enqueue_all(&mut self, mut tracks: Vec<Track>, next: bool) -> usize {
+        tracks.retain(|t| !self.hides(t));
+        let count = tracks.len();
+        let Some(index) = self.index else {
+            self.play_all(tracks);
+            return count;
+        };
+        if count == 0 {
+            return 0;
+        }
+        let entries: Vec<_> = tracks.into_iter().map(|t| self.entry(t, Origin::Added)).collect();
+        let at = place(&self.queue, index, next);
+        self.queue.splice(at..at, entries);
+        self.notes.push(Note::Queue);
+        if std::mem::take(&mut self.ended) {
+            self.next();
+        }
+        count
+    }
+
     /// Whether the song at `at` was taken out: the one playing stays.
     pub fn remove(&mut self, at: usize) -> bool {
         if at >= self.queue.len() || self.index == Some(at) {

@@ -1076,6 +1076,9 @@ impl App {
             }
             Resp::Reachable(_) => {}
             Resp::Offline { browsing } => self.on_offline(None, browsing),
+            // Only the accessible interface asks for these.
+            #[cfg(feature = "wx-ui")]
+            Resp::SongsOf { .. } => {}
         }
     }
 

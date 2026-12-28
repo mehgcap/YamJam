@@ -147,6 +147,9 @@ pub enum Req {
     CommentAction { endpoint: String, body: serde_json::Value, tag: String },
     /// Fetch an album/playlist and play it from the start.
     PlayCollection { target: Target },
+    /// The same songs, for the queue or a playlist.
+    #[cfg(feature = "wx-ui")]
+    SongsOf { target: Target, load: u64 },
     /// `at`: start position (non-zero when resuming last session's song). `report`: tell
     /// YouTube about the play (not when picking up a song already counted). `song_of`:
     /// the track, when it's a music video to play as its song version if one is found.
@@ -255,6 +258,8 @@ impl Req {
             Req::Suggestions { .. } => crate::tr!("ui-suggested-songs"),
             Req::Link { .. } => crate::tr!("link-open"),
             Req::PlayCollection { .. } => crate::tr!("settings-playback"),
+            #[cfg(feature = "wx-ui")]
+            Req::SongsOf { .. } => crate::tr!("transfer-playlist"),
             Req::Play { .. } => crate::tr!("settings-playback"),
             Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } => crate::tr!("settings-playback"),
             Req::VideoStream { .. } | Req::MusicVideo(_) => crate::tr!("ui-video"),
@@ -742,6 +747,8 @@ pub enum Resp {
     Link { link: Link, to: LinkUse, found: Result<LinkTo, String> },
     /// What was asked to play (a `Req::PlayCollection`), its name, and its songs.
     PlayQueue { target: Target, title: String, tracks: Vec<Track> },
+    #[cfg(feature = "wx-ui")]
+    SongsOf { load: u64, title: String, tracks: Vec<Track> },
     /// `other`: its other version, whose like went with this one.
     Liked { video_id: String, like: bool, other: Option<String> },
     Disliked { video_id: String, skip_generation: Option<u64>, ok: bool },
@@ -1427,6 +1434,20 @@ fn note_new_playlist(made: &NewPlaylists, id: &str) {
     let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
     made.retain(|(_, at)| at.elapsed() < NEW_PLAYLIST_FOR);
     made.push((id.to_owned(), std::time::Instant::now()));
+}
+
+/// The most songs put in a playlist with one request.
+#[cfg(feature = "wx-ui")]
+const ADD_AT_ONCE: usize = 200;
+
+/// Adds the songs a playlist doesn't have yet, in order. As those it has are left out, a
+/// batch sent again does no harm.
+#[cfg(feature = "wx-ui")]
+async fn add_in_batches(api: &ytmapi::Api, playlist: &str, video_ids: &[String]) -> anyhow::Result<()> {
+    for batch in video_ids.chunks(ADD_AT_ONCE) {
+        crate::transfer::retry(|| ytm::add_videos(api, playlist, batch, ytm::Duplicates::Skip)).await?;
+    }
+    Ok(())
 }
 
 /// How long a page may take before it's asked for a second time (see `insist`).
@@ -2203,6 +2224,11 @@ impl Backend {
                     let (title, tracks) = self.tracks_of(&target, me).await?;
                     Resp::PlayQueue { target, title, tracks }
                 }
+                #[cfg(feature = "wx-ui")]
+                Req::SongsOf { target, load } => {
+                    let (title, tracks) = self.tracks_of(&target, me).await?;
+                    Resp::SongsOf { load, title, tracks }
+                }
                 Req::Delete { track: t } => {
                     let id = t.id.clone();
                     let path = tokio::task::spawn_blocking(move || crate::downloads::delete(&id)).await??;
@@ -2395,9 +2421,19 @@ impl Backend {
                 }
                 #[cfg(feature = "wx-ui")]
                 Req::CreateDescribedPlaylist { title, description, privacy, video_ids } => {
-                    let id = ytm::create_described_playlist(api, &title, &description, privacy, &video_ids).await?;
+                    let (first, rest) = video_ids.split_at(video_ids.len().min(ADD_AT_ONCE));
+                    let id = ytm::create_described_playlist(api, &title, &description, privacy, first).await?;
                     note_new_playlist(&self.new_playlists, &id);
-                    Resp::PlaylistCreated { id, title, songs: video_ids.len() }
+                    let mut songs = first.len();
+                    // It's made, whatever becomes of the rest.
+                    match add_in_batches(api, &id, rest).await {
+                        Ok(()) => songs += rest.len(),
+                        Err(e) => {
+                            log::warn!("filling the new playlist failed: {e:#}");
+                            let _ = self.tx.send(Resp::Error(crate::tr!("backend-error", operation = crate::tr!("ui-add-playlist"), error = e.to_string())));
+                        }
+                    }
+                    Resp::PlaylistCreated { id, title, songs }
                 }
                 Req::EditPlaylist { id, title, description, privacy, cover } => {
                     ytm::edit_playlist(api, &id, &title, &description, privacy.as_deref()).await?;
@@ -2433,7 +2469,12 @@ impl Backend {
                 Req::AddToPlaylist { playlist_id, tracks, duplicates, done } => {
                     let video_ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
                     // A failure says which songs too, so they stop showing in the playlist.
-                    match ytm::add_videos(api, &playlist_id, &video_ids, duplicates).await {
+                    let added = match duplicates {
+                        #[cfg(feature = "wx-ui")]
+                        ytm::Duplicates::Skip if video_ids.len() > ADD_AT_ONCE => add_in_batches(api, &playlist_id, &video_ids).await.map(|()| true),
+                        _ => ytm::add_videos(api, &playlist_id, &video_ids, duplicates).await,
+                    };
+                    match added {
                         Ok(true) => Resp::AddedToPlaylist { id: playlist_id, video_ids, error: None, done },
                         Ok(false) => Resp::AlreadyInPlaylist { id: playlist_id, tracks, done },
                         Err(e) => {

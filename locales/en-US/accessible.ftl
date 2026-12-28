@@ -144,15 +144,11 @@ wx-twice-body = “{ $song }” is already in “{ $title }”. Add it again?
 wx-add-anyway = Add again
 # For a command that takes a song, used on something else. $kind: album, playlist, artist or other.
 wx-only-songs-playlist = { $kind ->
-    [album] Albums can't be added to a playlist, only songs
-    [playlist] Playlists can't be added to a playlist, only songs
-    [artist] Artists can't be added to a playlist, only songs
+    [artist] Artists can't be added to a playlist, only songs, albums and playlists
    *[other] Select a song first
 }
 wx-only-songs-queue = { $kind ->
-    [album] Albums can't be added to the queue, only songs
-    [playlist] Playlists can't be added to the queue, only songs
-    [artist] Artists can't be added to the queue, only songs
+    [artist] Artists can't be added to the queue, only songs, albums and playlists
    *[other] Select a song first
 }
 wx-only-songs-radio = { $kind ->
@@ -177,8 +173,18 @@ wx-first = Already first
 wx-last = Already last
 wx-moved = { $position } of { $count }
 wx-added-to = Added to { $title }
+# $from: the album or playlist the songs are all of. Those the playlist had already aren't added twice.
+wx-added-all = { $title } now has { $count ->
+    [one] { $count } song
+   *[other] { $count } songs
+} from { $from }
+wx-no-songs-add = { $title } has no songs to add
+wx-only-explicit = { $title } only has explicit songs, and those are hidden
 wx-created = Created { $title }
-wx-created-with = Created { $title } with the song in it
+wx-created-with = Created { $title } with { $count ->
+    [one] the song
+   *[other] { $count } songs
+} in it
 
 # Settings
 wx-title-settings = Settings
@@ -276,6 +282,14 @@ wx-paused = Paused
 wx-volume = Volume { $percent }%
 wx-queued = Added to the queue
 wx-queued-next = Plays next
+wx-queued-all = Added { $count ->
+    [one] { $count } song
+   *[other] { $count } songs
+} from { $title } to the queue
+wx-queued-all-next = { $count ->
+    [one] { $count } song from { $title } plays next
+   *[other] { $count } songs from { $title } play next
+}
 wx-removed = Removed from the queue
 # $song: its title and artist.
 wx-liked = Liked { $song }

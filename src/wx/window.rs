@@ -108,6 +108,39 @@ enum OwnUse {
     Unsave,
 }
 
+/// Where all of an album's or playlist's songs go.
+#[derive(Clone, PartialEq, Debug)]
+enum SongsFor {
+    Queue { next: bool },
+    Playlist(String),
+    NewPlaylist(Details),
+}
+
+/// What goes in a playlist.
+#[derive(Clone, Debug)]
+enum Adding {
+    Song(Track),
+    /// All the songs of an album or playlist, with its name.
+    All(Target, String),
+}
+
+impl Adding {
+    fn name(&self) -> String {
+        match self {
+            Adding::Song(track) => song_by(track),
+            Adding::All(_, title) => title.clone(),
+        }
+    }
+}
+
+/// Songs on their way to a playlist.
+struct Sent {
+    playlist: String,
+    tracks: Vec<Track>,
+    /// The album or playlist they're all of, if they are.
+    from: Option<String>,
+}
+
 /// What a request on its way is for.
 #[derive(Clone, PartialEq, Debug)]
 enum Load {
@@ -118,6 +151,8 @@ enum Load {
     /// A playlist to change, delete or take out of the library, which says whether it's the
     /// listener's own.
     Own(OwnUse),
+    /// An album's or playlist's songs, for more than its page.
+    Songs(SongsFor),
     /// An album or playlist, with its name, on its way to the library.
     Save(Target, String),
     /// An artist's page (by its id), for subscribing or not.
@@ -131,7 +166,7 @@ impl Load {
     /// The tab it opens a page in, or the search's.
     fn tab(&self) -> Option<Tab> {
         match self {
-            Load::Source(_) | Load::Again(_) | Load::Own(_) | Load::Save(..) | Load::Subscribe(..) => None,
+            Load::Source(_) | Load::Again(_) | Load::Own(_) | Load::Songs(_) | Load::Save(..) | Load::Subscribe(..) => None,
             Load::Collection(tab) | Load::Artist(tab, _) | Load::Mood(tab, _) => Some(*tab),
             Load::Search(_) => Some(Tab::Search),
         }
@@ -179,10 +214,10 @@ enum Ask {
     Link,
     /// The token to connect ListenBrainz with.
     ListenBrainz,
-    /// Which playlist the song goes to.
-    Add(Track),
-    /// For a new playlist, with a song or none.
-    New(Option<Track>),
+    /// Which playlist it goes to.
+    Add(Adding),
+    /// For a new playlist, with something in it or not.
+    New(Option<Adding>),
     Edit { id: String, now: Details },
     Delete { id: String, title: String },
     /// The song is in the playlist already.
@@ -423,9 +458,9 @@ struct App {
     /// Artists being subscribed to or not, by what that takes: their page's id and name.
     subscribing: HashMap<String, (String, String)>,
     /// The song to put in one of them, once they are.
-    adding: Option<Track>,
+    adding: Option<Adding>,
     /// Songs on their way to a playlist, by its id.
-    sent: Vec<(String, Track)>,
+    sent: Vec<Sent>,
     /// Playlists' new names and descriptions on their way.
     changing: HashMap<String, Details>,
     edits: Edits,
@@ -710,7 +745,13 @@ fn row_commands(row: &Row, own: Own) -> Vec<(Cmd, &'static str)> {
     let mut out = Vec::new();
     match row.opens() {
         Some((Target::Album(_) | Target::Playlist(_), _)) => {
-            out.extend([(Cmd::Open, crate::tr!("wx-play")), (Cmd::OpenList, crate::tr!("wx-open-songs"))]);
+            out.extend([
+                (Cmd::Open, crate::tr!("wx-play")),
+                (Cmd::OpenList, crate::tr!("wx-open-songs")),
+                (Cmd::PlayNext, crate::tr!("wx-play-next")),
+                (Cmd::AddQueue, crate::tr!("wx-add-queue")),
+                (Cmd::AddToPlaylist, crate::tr!("wx-add-playlist")),
+            ]);
         }
         Some(_) => out.push((Cmd::Open, crate::tr!("wx-open"))),
         None if row.track().is_some() => {
@@ -805,17 +846,17 @@ fn ask() {
             (app.frame, ask, app.playlists_to_add_to(), app.last_playlist.clone())
         };
         let mut then: Option<Then> = None;
-        let make = |track: Option<Track>| playlists::details(&frame, None).map(|d| Box::new(move |app: &mut App| app.create_playlist(d, track)) as Then);
+        let make = |what: Option<Adding>| playlists::details(&frame, None).map(|d| Box::new(move |app: &mut App| app.create_playlist(d, what)) as Then);
         match ask {
-            Ask::Add(track) => {
+            Ask::Add(what) => {
                 let names: Vec<String> = cards.iter().map(|(_, title)| title.clone()).collect();
                 let at = cards.iter().position(|(id, _)| Some(id) == last.as_ref()).or((!cards.is_empty()).then_some(0));
-                match playlists::pick(&frame, &song_by(&track), &names, at) {
+                match playlists::pick(&frame, &what.name(), &names, at) {
                     Some(Some(i)) => {
                         let id = cards[i].0.clone();
-                        then = Some(Box::new(move |app| app.add_to_playlist(id, track, Duplicates::Ask)));
+                        then = Some(Box::new(move |app| app.add_to_playlist(id, what)));
                     }
-                    Some(None) => then = make(Some(track)),
+                    Some(None) => then = make(Some(what)),
                     None => {}
                 }
             }
@@ -829,7 +870,7 @@ fn ask() {
             Ask::ListenBrainz => {
                 then = scrobble::ask(&frame).map(|login| Box::new(move |app: &mut App| app.scrobbles.connect_listenbrainz(&app.backend, login)) as Then);
             }
-            Ask::New(track) => then = make(track),
+            Ask::New(what) => then = make(what),
             Ask::Edit { id, now } => {
                 if let Some(d) = playlists::details(&frame, Some(&now)).filter(|d| *d != now) {
                     then = Some(Box::new(move |app| app.change_playlist(id, d)));
@@ -844,7 +885,7 @@ fn ask() {
             Ask::Twice { id, title, track } => {
                 let body = crate::tr!("wx-twice-body", song = track.title.as_str(), title = title.as_str());
                 if playlists::sure(&frame, crate::tr!("wx-title-twice"), &body, crate::tr!("wx-add-anyway")) {
-                    then = Some(Box::new(move |app| app.add_to_playlist(id, track, Duplicates::Add)));
+                    then = Some(Box::new(move |app| app.send_songs(id, vec![track], None, Duplicates::Add)));
                 }
             }
         }
@@ -966,8 +1007,10 @@ impl App {
             Cmd::Open => self.open_row(),
             Cmd::OpenList => self.open_list(),
             Cmd::PlayNext | Cmd::AddQueue => {
-                if let Some(t) = self.selected_track() {
-                    let next = cmd == Cmd::PlayNext;
+                let next = cmd == Cmd::PlayNext;
+                if let Some((target, _)) = self.selected_list() {
+                    self.load_songs(target, SongsFor::Queue { next });
+                } else if let Some(t) = self.selected_track() {
                     if self.player.enqueue(t, next) {
                         self.say(if next { crate::tr!("wx-queued-next") } else { crate::tr!("wx-queued") });
                     }
@@ -1203,6 +1246,12 @@ impl App {
 
     fn selected_track(&self) -> Option<Track> {
         self.selected_row()?.track()
+    }
+
+    /// The selected album or playlist, with its name.
+    fn selected_list(&self) -> Option<(Target, String)> {
+        let (target, title) = self.selected_row()?.opens()?;
+        matches!(target, Target::Album(_) | Target::Playlist(_)).then(|| (target.clone(), title.to_owned()))
     }
 
     fn selected_kind(&self) -> &'static str {
@@ -1806,34 +1855,79 @@ impl App {
         if !self.logged_in {
             return self.say(crate::tr!("status-sign-in-edit"));
         }
-        let Some(track) = self.selected_track() else {
+        let what = self.selected_list().map(|(target, title)| Adding::All(target, title)).or_else(|| self.selected_track().map(Adding::Song));
+        let Some(what) = what else {
             return self.say(&crate::tr!("wx-only-songs-playlist", kind = self.selected_kind()));
         };
         if self.library[0].is_some() {
-            return self.ask(Ask::Add(track));
+            return self.ask(Ask::Add(what));
         }
-        self.adding = Some(track);
+        self.adding = Some(what);
         self.say(crate::tr!("wx-loading"));
         if !self.loads.values().any(|l| *l == Load::Source(Source::Library)) {
             self.reload_library();
         }
     }
 
-    fn create_playlist(&mut self, d: Details, track: Option<Track>) {
-        let video_ids = track.into_iter().map(|t| t.id).collect();
+    /// Asks for all the songs of an album or playlist.
+    fn load_songs(&mut self, target: Target, to: SongsFor) {
+        self.say(crate::tr!("wx-loading"));
+        let load = self.new_load(Load::Songs(to));
+        self.backend.request_load(Req::SongsOf { target, load }, load);
+    }
+
+    fn on_songs(&mut self, to: SongsFor, title: String, mut tracks: Vec<Track>) {
+        if tracks.is_empty() {
+            return self.say(&crate::tr!("wx-no-songs-add", title = title.as_str()));
+        }
+        // Those its page shows.
+        tracks.retain(|t| !self.hides(t));
+        if tracks.is_empty() {
+            return self.say(&crate::tr!("wx-only-explicit", title = title.as_str()));
+        }
+        match to {
+            SongsFor::Queue { next } => {
+                let count = self.player.enqueue_all(tracks, next);
+                self.say(&if next { crate::tr!("wx-queued-all-next", title = title.as_str(), count = count) } else { crate::tr!("wx-queued-all", title = title.as_str(), count = count) });
+            }
+            SongsFor::Playlist(id) => self.send_songs(id, tracks, Some(title), Duplicates::Skip),
+            SongsFor::NewPlaylist(d) => self.send_playlist(d, tracks),
+        }
+    }
+
+    fn create_playlist(&mut self, d: Details, what: Option<Adding>) {
+        match what {
+            None => self.send_playlist(d, Vec::new()),
+            Some(Adding::Song(track)) => self.send_playlist(d, vec![track]),
+            Some(Adding::All(target, _)) => self.load_songs(target, SongsFor::NewPlaylist(d)),
+        }
+    }
+
+    fn send_playlist(&mut self, d: Details, tracks: Vec<Track>) {
+        let video_ids = tracks.into_iter().map(|t| t.id).collect();
         self.backend.request(Req::CreateDescribedPlaylist { title: d.title, description: d.description, privacy: d.privacy.unwrap_or("PRIVATE"), video_ids });
     }
 
-    fn add_to_playlist(&mut self, id: String, track: Track, duplicates: Duplicates) {
-        self.last_playlist = Some(id.clone());
-        self.sent.push((id.clone(), track.clone()));
-        self.backend.request(Req::AddToPlaylist { playlist_id: id, tracks: vec![track], duplicates, done: false });
+    fn add_to_playlist(&mut self, id: String, what: Adding) {
+        match what {
+            Adding::Song(track) => self.send_songs(id, vec![track], None, Duplicates::Ask),
+            Adding::All(target, _) => {
+                self.last_playlist = Some(id.clone());
+                self.load_songs(target, SongsFor::Playlist(id));
+            }
+        }
     }
 
-    /// An add was answered: the song it was for.
-    fn answered(&mut self, id: &str, video_ids: &[String]) -> Option<Track> {
-        let at = self.sent.iter().position(|(p, t)| p == id && video_ids.contains(&t.id))?;
-        Some(self.sent.remove(at).1)
+    fn send_songs(&mut self, id: String, tracks: Vec<Track>, from: Option<String>, duplicates: Duplicates) {
+        self.last_playlist = Some(id.clone());
+        self.sent.push(Sent { playlist: id.clone(), tracks: tracks.clone(), from });
+        self.backend.request(Req::AddToPlaylist { playlist_id: id, tracks, duplicates, done: false });
+    }
+
+    /// An add was answered: what it was for.
+    fn answered(&mut self, id: &str, video_ids: &[String]) -> Option<Sent> {
+        let at = self.sent.iter().position(|s| s.playlist == id && s.tracks.iter().map(|t| &t.id).eq(video_ids))?;
+        Some(self.sent.remove(at))
     }
 
     fn change_playlist(&mut self, id: String, d: Details) {
@@ -1973,13 +2067,24 @@ impl App {
 
     fn on_added(&mut self, id: &str, video_ids: &[String]) {
         let title = self.playlist_title(id).unwrap_or_default();
-        if let Some(track) = self.answered(id, video_ids) {
-            self.edits.added(id, track.clone());
+        let mut told = crate::tr!("wx-added-to", title = title.as_str());
+        if let Some(sent) = self.answered(id, video_ids) {
+            if let Some(from) = &sent.from {
+                told = crate::tr!("wx-added-all", title = title.as_str(), from = from.as_str(), count = sent.tracks.len());
+            }
+            for track in &sent.tracks {
+                self.edits.added(id, track.clone());
+            }
             let mut tabs = Vec::new();
             // One that's still coming in gets it at its end.
             for (tab, top, view) in self.open_lists(id).filter(|(.., v)| v.whole) {
                 if let Some(c) = &mut view.list {
-                    playlists::append(c, track.clone());
+                    for track in &sent.tracks {
+                        // Of a whole list, those it had weren't added again.
+                        if sent.from.is_none() || !c.tracks.iter().any(|t| t.id == track.id) {
+                            playlists::append(c, track.clone());
+                        }
+                    }
                     view.all = rows::tracks(&c.tracks);
                 }
                 if top {
@@ -1992,7 +2097,7 @@ impl App {
         }
         // It counts the songs.
         self.reload_library();
-        self.say(&crate::tr!("wx-added-to", title = title));
+        self.say(&told);
     }
 
     fn on_playlist_changed(&mut self, id: &str, change: PlaylistChange) {
@@ -2274,9 +2379,9 @@ impl App {
                     }
                 }
                 self.show_library();
-                if let Some(track) = self.adding.take() {
+                if let Some(what) = self.adding.take() {
                     if self.library[0].is_some() {
-                        self.ask(Ask::Add(track));
+                        self.ask(Ask::Add(what));
                     } else {
                         self.say(crate::tr!("wx-playlists-failed"));
                     }
@@ -2366,21 +2471,30 @@ impl App {
             }
             Resp::PlayQueue { tracks, title, .. } if tracks.is_empty() => self.say(&crate::tr!("wx-no-songs", title = title.as_str())),
             Resp::PlayQueue { tracks, .. } => self.player.play_all(tracks),
+            Resp::SongsOf { load, title, tracks } => {
+                if let Some(Load::Songs(to)) = self.loads.remove(&load) {
+                    self.on_songs(to, title, tracks);
+                }
+            }
             Resp::PlaylistCreated { id, title, songs } => {
                 self.edits.made(&id, &title);
                 self.last_playlist = Some(id);
                 self.show_library();
                 self.reload_library();
-                self.say(&if songs == 0 { crate::tr!("wx-created", title = title.as_str()) } else { crate::tr!("wx-created-with", title = title.as_str()) });
+                self.say(&if songs == 0 { crate::tr!("wx-created", title = title.as_str()) } else { crate::tr!("wx-created-with", title = title.as_str(), count = songs) });
             }
             Resp::AddedToPlaylist { id, video_ids, error: None, .. } => self.on_added(&id, &video_ids),
             Resp::AddedToPlaylist { id, video_ids, error: Some(e), .. } => {
-                self.answered(&id, &video_ids);
+                // Some of a long list may be in.
+                if self.answered(&id, &video_ids).is_some_and(|s| s.from.is_some()) {
+                    self.load_lists_again(&id);
+                    self.reload_library();
+                }
                 self.say(&e);
             }
             Resp::AlreadyInPlaylist { id, tracks, .. } => {
                 let video_ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
-                if let Some(track) = self.answered(&id, &video_ids) {
+                if let Some(track) = self.answered(&id, &video_ids).and_then(|s| s.tracks.into_iter().next()) {
                     let title = self.playlist_title(&id).unwrap_or_default();
                     self.ask(Ask::Twice { id, title, track });
                 }

@@ -1055,7 +1055,7 @@ impl Source {
 
 /// A signed-in request, tried up to three times: YouTube Music now and then refuses one
 /// (a 403 or a timeout) and takes the same request a moment later.
-async fn retry<T, F: std::future::Future<Output = Result<T>>>(mut f: impl FnMut() -> F) -> Result<T> {
+pub(crate) async fn retry<T, F: std::future::Future<Output = Result<T>>>(mut f: impl FnMut() -> F) -> Result<T> {
     let mut tries = 0;
     loop {
         tries += 1;

@@ -347,9 +347,19 @@ mod tests {
     fn a_command_for_songs_says_what_it_was_used_on() {
         crate::i18n::init(Some("en-US"));
         let told = |row: Row| crate::tr!("wx-only-songs-playlist", kind = row.kind());
-        assert_eq!(told(Row::Card(card("Homogenic", "", Target::Album("a".into())))), "Albums can't be added to a playlist, only songs");
-        assert_eq!(told(Row::Card(card("Björk", "", Target::Artist("b".into())))), "Artists can't be added to a playlist, only songs");
+        assert_eq!(told(Row::Card(card("Björk", "", Target::Artist("b".into())))), "Artists can't be added to a playlist, only songs, albums and playlists");
         assert_eq!(told(Row::Heading("Songs".into())), "Select a song first");
+    }
+
+    #[test]
+    fn adding_a_whole_album_says_how_many_songs_went_where() {
+        crate::i18n::init(Some("en-US"));
+        let plain = |s: String| s.replace(['\u{2068}', '\u{2069}'], "");
+        let all = |n: usize| plain(crate::tr!("wx-added-all", title = "Road trip", from = "Homogenic", count = n));
+        assert_eq!((all(1), all(10)), ("Road trip now has 1 song from Homogenic".into(), "Road trip now has 10 songs from Homogenic".into()));
+        assert_eq!(plain(crate::tr!("wx-queued-all", title = "Homogenic", count = 10)), "Added 10 songs from Homogenic to the queue");
+        assert_eq!(plain(crate::tr!("wx-queued-all-next", title = "Homogenic", count = 1)), "1 song from Homogenic plays next");
+        assert_eq!(plain(crate::tr!("wx-created-with", title = "Road trip", count = 1)), "Created Road trip with the song in it");
     }
 
     #[test]
