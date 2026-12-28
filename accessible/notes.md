@@ -1,5 +1,5 @@
-# 0.1.1
+# 0.1.2
 
-- The windows about updates and keyboard shortcuts now name YamJam in their titles. Before, some only said "Info" or "Error".
-- Liking a song (Control+L) could say "Liked" for one you had liked already, instead of removing the like. A song in your Liked Music now loses its like, once that list has been opened or played.
-- Liking and disliking say which song it was.
+- Control+Q, Control+Shift+Q and Control+D now work on a whole album or playlist: all of its songs go to the queue, play next, or go into one of your playlists. YamJam says how many. Songs a playlist already has aren't added twice.
+- When a tab's page gets no answer, YamJam asks for it again after a few seconds. Before, the tab could stay empty until you pressed Enter to try again, such as after an update.
+- Commands that only work on songs now say so when you use them on an album, playlist or artist. Before, some said nothing.
