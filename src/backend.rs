@@ -1429,6 +1429,29 @@ fn note_new_playlist(made: &NewPlaylists, id: &str) {
     made.push((id.to_owned(), std::time::Instant::now()));
 }
 
+/// How long a page may take before it's asked for a second time (see `insist`).
+const HUNG: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A page the accessible interface's tabs are filled from. Now and then a request gets no
+/// answer at all, right at the start too, while others sent with it do: rather than wait for
+/// it to time out and leave the tab empty, it's asked for again beside the first, and
+/// whichever answers first is it. One that fails otherwise, such as offline, isn't.
+async fn insist<T, F: Future<Output = anyhow::Result<T>>>(ask: impl Fn() -> F) -> anyhow::Result<T> {
+    if !cfg!(feature = "wx-ui") {
+        return ask().await;
+    }
+    let mut first = std::pin::pin!(ask());
+    if let Ok(answer) = tokio::time::timeout(HUNG, &mut first).await {
+        return answer;
+    }
+    log::info!("no answer in {} s: asking again", HUNG.as_secs());
+    let mut second = std::pin::pin!(ask());
+    tokio::select! {
+        answer = &mut first => if answer.is_ok() { answer } else { second.await },
+        answer = &mut second => if answer.is_ok() { answer } else { first.await },
+    }
+}
+
 /// A playlist made a moment ago reads as missing now and then for a few seconds:
 /// YouTube's servers learn of it one by one, and one that has it can be followed by one
 /// that doesn't yet (#641). While it's new, a load answered that way asks again, `wait`
@@ -1882,13 +1905,13 @@ impl Backend {
         let (what, quiet, browsing) = (req.name(), req.quiet(), req.browses());
         let res: anyhow::Result<Option<Resp>> = async {
             Ok(Some(match req {
-                Req::Home(params, videos) => Resp::Home(ytm::home(api, params.as_deref(), me, videos).await?),
+                Req::Home(params, videos) => Resp::Home(insist(|| ytm::home(api, params.as_deref(), me, videos)).await?),
                 Req::HomeMore(token, videos) => Resp::HomeMore(ytm::home_more(api, &token, me, videos).await?),
                 Req::MoreQuickPicks(seed) => {
                     let tracks = ytm::radio(api, &seed, None, me, 0).await?.tracks;
                     Resp::QuickPicksMore { seed, tracks }
                 }
-                Req::Explore(preferred_artists, country) => self.explore(&preferred_artists, country, me).await?,
+                Req::Explore(preferred_artists, country) => insist(|| self.explore(&preferred_artists, country.clone(), me)).await?,
                 Req::Mood(params) => Resp::Mood(ytm::mood(api, &params, me).await?),
                 Req::Search(query) => self.search(query, me).await?,
                 Req::SearchSignedOut(query) => self.search(query, false).await?,
@@ -1919,8 +1942,8 @@ impl Backend {
                     }
                     Resp::ArtistReleases { id, asked, shelf, page: page.ok() }
                 },
-                Req::Library => self.library().await?,
-                Req::History => Resp::History(ytm::history(api).await?),
+                Req::Library => insist(|| self.library()).await?,
+                Req::History => Resp::History(insist(|| ytm::history(api)).await?),
                 Req::ListenAgain(params, asked) => {
                     let page = ytm::listen_again(api, params.as_deref(), me).await?;
                     Resp::ListenAgain { params, asked, page }
@@ -7147,6 +7170,44 @@ mod explore_tests {
         assert!(!saved_playlist_visible(&item("SE", "Auto playlist • 0 episodes")));
         assert!(saved_playlist_visible(&item("SE", "Auto playlist • 2 episodes")));
         assert!(saved_playlist_visible(&item("PLcustom", "Playlist")));
+    }
+}
+
+#[cfg(all(test, feature = "wx-ui"))]
+mod insist_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    /// Runs `insist` on answers that each take so many seconds: what came, how many were
+    /// asked for, and after how long.
+    async fn run(answers: &[(u64, Result<u32, ()>)]) -> (Option<u32>, usize, u64) {
+        let (asked, start) = (Cell::new(0), tokio::time::Instant::now());
+        let got = insist(|| {
+            let (secs, answer) = answers[asked.get()];
+            asked.set(asked.get() + 1);
+            async move {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                answer.map_err(|()| anyhow::anyhow!("failed"))
+            }
+        })
+        .await;
+        (got.ok(), asked.get(), start.elapsed().as_secs())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_that_answers_or_fails_soon_is_asked_for_once() {
+        assert_eq!(run(&[(1, Ok(1))]).await, (Some(1), 1, 1));
+        assert_eq!(run(&[(1, Err(()))]).await, (None, 1, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_that_hangs_is_asked_for_again() {
+        assert_eq!(run(&[(15, Err(())), (1, Ok(2))]).await, (Some(2), 2, 6));
+        // Only slow, the first still counts.
+        assert_eq!(run(&[(7, Ok(1)), (4, Ok(2))]).await, (Some(1), 2, 7));
+        assert_eq!(run(&[(7, Ok(1)), (1, Err(()))]).await, (Some(1), 2, 7));
+        assert_eq!(run(&[(15, Err(())), (15, Err(()))]).await, (None, 2, 20));
     }
 }
 
