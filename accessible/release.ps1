@@ -84,7 +84,9 @@ try {
     Write-Host "YamJam $version is signed. Its notes:"
     Write-Host $release.body
     Write-Host "To try it first, unzip $zip into a new folder."
-    if ((Read-Host 'Publish it now? Type yes to publish, or anything else to leave it as a draft') -ne 'yes') {
+    # Asked again after anything else: a key pressed too many at the password is no answer.
+    do { $answer = "$(Read-Host 'Publish it now? Type yes to publish, or no to leave it as a draft')".Trim() } until ($answer -in 'yes', 'y', 'no', 'n')
+    if ($answer -notin 'yes', 'y') {
         Write-Host "Not published. Run this again when you're ready, or publish the draft at https://github.com/$repo/releases"
         return
     }
